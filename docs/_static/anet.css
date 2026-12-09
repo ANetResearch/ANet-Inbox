@@ -1,0 +1,19 @@
+/* ANet house style on the Read the Docs theme: monochrome, with the brand
+   red kept for emphasis. Inter for text, Noto Sans CJK for Chinese. */
+body, .rst-content, .wy-nav-content, .wy-menu-vertical {
+  font-family: Inter, "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+}
+.wy-side-nav-search, .wy-nav-top { background: #000000; }
+.wy-side-nav-search > a, .wy-nav-top a { color: #F7F8FB; font-weight: 800; font-style: italic; letter-spacing: 0.02em; }
+.wy-nav-side { background: #101216; }
+.wy-menu-vertical a { color: #9AA0A8; }
+.wy-menu-vertical a:hover { background: #1A1D23; color: #F7F8FB; }
+.rst-content a, .rst-content a:visited { color: #101216; text-decoration: underline; text-decoration-color: #9AA0A8; }
+.rst-content a:hover { text-decoration-color: #E60000; }
+.rst-content .admonition-title { background: #1A1D23 !important; }
+.rst-content .note, .rst-content .tip, .rst-content .important, .rst-content .warning {
+  background: #F4F5F7; border-left: 3px solid #101216;
+}
+.rst-content .warning { border-left-color: #E60000; }
+.rst-content code.literal { color: #101216; background: #F4F5F7; border-color: #E2E4E8; }
+.rst-content dl dt { border-top-color: #101216 !important; background: #F4F5F7 !important; color: #101216 !important; }

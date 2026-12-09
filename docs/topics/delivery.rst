@@ -1,0 +1,33 @@
+========
+Delivery
+========
+
+Every message to a device goes through the delivery queue in the Inbox's
+database, one entry per device. The queue survives restarts.
+
+Sending
+=======
+
+The Inbox hands each entry to the anet node as a ``message.send/1`` call and
+records the node's task. The node delivers it through the hub when the
+device next connects; a card connects every few seconds while it waits for
+an answer and less often otherwise.
+
+The Inbox reads the node's task every two seconds until it ends:
+
+* completed: the device's acknowledgement is stored with the entry
+  (*done*);
+* refused for a reason that a retry cannot change (for example
+  ``not_allowed``, ``capability_not_public``, ``too_large`` or a validation
+  code): the entry fails;
+* any other failure: the entry is sent again after 5 s, 15 s, 1 min, 5 min,
+  15 min, 30 min and then every hour.
+
+When a request is decided or expires, the entries of that request that were
+not yet sent are withdrawn.
+
+Receipts
+========
+
+Each acknowledgement is signed by the device's node and verified by the
+Inbox's node. ``anet-inbox status`` shows the queue by state.

@@ -1,0 +1,22 @@
+{
+  "contract": "ANet Inbox contract 1.0",
+  "about": "How an Inbox shapes a message for a device kind (contract.Fit with contract.DefaultLimits).",
+  "cases": [
+    {"name": "card: title folded into text",
+     "device": "card",
+     "message": {"id": "n-1", "kind": "notice", "at": 1796800000, "title": "Build finished", "text": "21 tests passed."},
+     "expect":  {"id": "n-1", "kind": "notice", "at": 1796800000, "text": "Build finished: 21 tests passed."}},
+    {"name": "card: long Chinese text cut at a character boundary with an ellipsis",
+     "device": "card",
+     "message": {"id": "n-2", "kind": "notice", "at": 1796800000, "text": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十"},
+     "expect":  {"id": "n-2", "kind": "notice", "at": 1796800000, "text": "一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二…"}},
+    {"name": "card: ask keeps summary and options, drops detail, scope once",
+     "device": "card",
+     "message": {"id": "a-1", "kind": "ask", "at": 1796800000, "text": "Bash: make flash", "ask": {"type": "approval", "risk": 1, "category": "exec", "expires": 1796800300, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once", "task"], "reason": "Writes a device", "detail": "cwd=/srv"}},
+     "expect":  {"id": "a-1", "kind": "ask", "at": 1796800000, "text": "Bash: make flash", "ask": {"type": "approval", "risk": 1, "category": "exec", "expires": 1796800300, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once"]}}},
+    {"name": "phone: ask keeps detail and scopes",
+     "device": "phone",
+     "message": {"id": "a-2", "kind": "ask", "at": 1796800000, "text": "Bash: make flash", "ask": {"type": "approval", "risk": 1, "expires": 1796800300, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once", "task"], "reason": "Writes a device"}},
+     "expect":  {"id": "a-2", "kind": "ask", "at": 1796800000, "text": "Bash: make flash", "ask": {"type": "approval", "risk": 1, "expires": 1796800300, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once", "task"], "reason": "Writes a device"}}}
+  ]
+}

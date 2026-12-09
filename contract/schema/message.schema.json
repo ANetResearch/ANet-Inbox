@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ANetResearch/ANet-Inbox/contract/schema/message.schema.json",
+  "title": "ANet Inbox contract 1.0: the argument object of message.send/1",
+  "description": "Receivers ignore unknown fields and treat an unknown kind as text. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at) are in contract/validate.go.",
+  "type": "object",
+  "required": ["id", "kind", "at"],
+  "properties": {
+    "id": { "$ref": "#/$defs/id" },
+    "kind": { "type": "string", "minLength": 1 },
+    "at": { "type": "integer", "minimum": 1 },
+    "text": { "type": "string", "maxLength": 4000 },
+    "reply_to": { "$ref": "#/$defs/id" },
+    "thread": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,32}$" },
+    "agent": { "type": "string", "maxLength": 32 },
+    "pri": { "enum": [0, 1, 2] },
+    "title": { "type": "string" },
+    "voice": {
+      "type": "object",
+      "properties": {
+        "fmt": { "type": "string" },
+        "rate": { "type": "integer", "minimum": 0 },
+        "ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "trust": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "due": { "type": "integer", "minimum": 0 },
+        "op": { "enum": ["cancel"] },
+        "ctx": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "status": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["queued", "running", "waiting", "done", "failed", "cancelled"] },
+        "step": { "type": "string" },
+        "n": { "type": "integer", "minimum": 0 },
+        "of": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["done", "failed", "cancelled"] },
+        "more": { "type": "boolean" }
+      }
+    },
+    "ask": {
+      "type": "object",
+      "required": ["type", "risk", "expires", "options", "deny"],
+      "properties": {
+        "type": { "enum": ["approval", "choice", "context"] },
+        "risk": { "enum": [0, 1, 2] },
+        "kind": { "enum": ["p0raw"] },
+        "category": { "enum": ["read", "exec", "write", "delete", "send", "calendar", "files", "pay", "other"] },
+        "expires": { "type": "integer", "minimum": 1 },
+        "options": { "type": "array", "minItems": 2, "maxItems": 8, "items": { "type": "string", "minLength": 1 } },
+        "deny": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "scopes": { "type": "array", "items": { "enum": ["once", "task", "timed"] } },
+        "reason": { "type": "string" },
+        "detail": { "type": "string", "maxLength": 4096 },
+        "preview": { "type": "string" }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "required": ["choice"],
+      "properties": {
+        "choice": { "type": "integer", "minimum": 0 },
+        "scope": { "enum": ["once", "task", "timed"] },
+        "until": { "type": "integer", "minimum": 0 },
+        "hold": { "type": "boolean" },
+        "auth": { "enum": ["none", "device"] },
+        "text": { "type": "string" }
+      }
+    },
+    "close": {
+      "type": "object",
+      "required": ["reason"],
+      "properties": {
+        "reason": { "enum": ["answered", "expired", "cancelled", "superseded"] },
+        "by": { "type": "string" },
+        "choice": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "read": {
+      "type": "object",
+      "required": ["upto"],
+      "properties": { "upto": { "$ref": "#/$defs/id" } }
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "kind": { "const": "ask" } } }, "then": { "required": ["text", "ask"] } },
+    { "if": { "properties": { "kind": { "const": "answer" } } }, "then": { "required": ["reply_to", "answer"] } },
+    { "if": { "properties": { "kind": { "const": "task" } }, "not": { "required": ["task"] } }, "then": { "required": ["text"] } },
+    { "if": { "properties": { "kind": { "const": "status" } } }, "then": { "required": ["reply_to", "status"] } },
+    { "if": { "properties": { "kind": { "const": "result" } } }, "then": { "required": ["reply_to", "result"] } },
+    { "if": { "properties": { "kind": { "const": "close" } } }, "then": { "required": ["reply_to", "close"] } },
+    { "if": { "properties": { "kind": { "const": "read" } } }, "then": { "required": ["read"] } }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,23}$" }
+  }
+}

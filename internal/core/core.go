@@ -1,0 +1,1007 @@
+// Package core is the Inbox: it fans messages and asks out to the owner's
+// device group, arbitrates answers (the first valid answer to arrive wins),
+// expires asks (an expired ask is denied), takes tasks from devices for the
+// agents on this machine, and runs pairing.
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ANetResearch/ANet-Inbox/contract"
+	"github.com/ANetResearch/ANet-Inbox/internal/node"
+	"github.com/ANetResearch/ANet-Inbox/internal/paths"
+	"github.com/ANetResearch/ANet-Inbox/internal/store"
+)
+
+// Core is one running Inbox.
+type Core struct {
+	st   *store.Store
+	node *node.Client
+	lay  paths.Layout
+	cfg  paths.Config
+	logf func(string, ...any)
+
+	self     string // the node's AID
+	Version  string
+	Writer   bool // the Inbox is the writer of the node's service declarations
+	nodeName string
+
+	mu      sync.Mutex
+	askWait map[string]chan struct{}
+	taskSig chan struct{}
+	msgSig  chan struct{}
+	kick    chan struct{}
+	urgent  map[string][]int64 // thread → times of urgent notices
+}
+
+// New returns an Inbox. Self is the AID of the node it serves.
+func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, self string, logf func(string, ...any)) *Core {
+	return &Core{
+		st: st, node: nc, lay: lay, cfg: cfg, self: self, logf: logf,
+		askWait: map[string]chan struct{}{}, taskSig: make(chan struct{}), msgSig: make(chan struct{}),
+		kick: make(chan struct{}, 1), urgent: map[string][]int64{},
+	}
+}
+
+func (c *Core) Self() string         { return c.self }
+func (c *Core) Config() paths.Config { return c.cfg }
+func (c *Core) Store() *store.Store  { return c.st }
+func (c *Core) Layout() paths.Layout { return c.lay }
+
+func (c *Core) t(en, zh string) string {
+	if c.cfg.Lang == "zh" {
+		return zh
+	}
+	return en
+}
+
+func now() int64 { return store.Now() }
+
+// Error is a refusal with a contract reason code.
+type Error struct {
+	Code string
+	Msg  string
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Msg }
+
+func fail(code, format string, args ...any) error {
+	return &Error{Code: code, Msg: fmt.Sprintf(format, args...)}
+}
+
+// ------------------------------------------------------------- signals
+
+func (c *Core) signalTasks() {
+	c.mu.Lock()
+	close(c.taskSig)
+	c.taskSig = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *Core) signalMessages() {
+	c.mu.Lock()
+	close(c.msgSig)
+	c.msgSig = make(chan struct{})
+	c.mu.Unlock()
+}
+
+// Changed returns a channel closed at the next incoming message.
+func (c *Core) Changed() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.msgSig
+}
+
+func (c *Core) waiter(id string) chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch, ok := c.askWait[id]
+	if !ok {
+		ch = make(chan struct{})
+		c.askWait[id] = ch
+	}
+	return ch
+}
+
+func (c *Core) wake(id string) {
+	c.mu.Lock()
+	if ch, ok := c.askWait[id]; ok {
+		close(ch)
+		delete(c.askWait, id)
+	}
+	c.mu.Unlock()
+}
+
+func (c *Core) kickOutbox() {
+	select {
+	case c.kick <- struct{}{}:
+	default:
+	}
+}
+
+// ------------------------------------------------------------- devices
+
+func limitsOf(d store.Device) contract.Limits {
+	l := d.Limits
+	def := contract.DefaultLimits(d.Kind)
+	if l.Text == 0 {
+		l = def
+	}
+	l.MaxRisk = d.MaxRisk
+	if l.MaxRisk > def.MaxRisk {
+		l.MaxRisk = def.MaxRisk // a card never approves high risk, whatever it declares
+	}
+	return l
+}
+
+// AddDevice puts a device in the owner's group and on the node's allow list.
+func (c *Core) AddDevice(d contract.PairDevice, via string) (store.Device, error) {
+	if !strings.HasPrefix(d.AID, "b") || len(d.AID) < 40 || len(d.AID) > 72 {
+		return store.Device{}, fail("bad_device", "not an AID: %q", d.AID)
+	}
+	if d.AID == c.self {
+		return store.Device{}, fail("bad_device", "the Inbox's own node cannot be a device")
+	}
+	if d.Kind != contract.DeviceCard && d.Kind != contract.DevicePhone && d.Kind != contract.DeviceDesktop && d.Kind != contract.DeviceRegistrar {
+		return store.Device{}, fail("bad_device", "unknown device kind %q", d.Kind)
+	}
+	def := contract.DefaultLimits(d.Kind)
+	lim := def
+	if d.Limits != nil && d.Limits.Text > 0 {
+		lim = *d.Limits
+		lim.Text = min(lim.Text, def.Text)
+		lim.MaxRisk = min(lim.MaxRisk, def.MaxRisk)
+	}
+	var feats []string
+	for _, f := range d.Features {
+		if slices.Contains(contract.InboxFeatures, f) || f == contract.FeatContext {
+			feats = append(feats, f)
+		}
+	}
+	name := contract.Clip(strings.TrimSpace(d.Name), contract.MaxNameBytes)
+	if name == "" {
+		name = d.Kind + " " + d.AID[len(d.AID)-4:]
+	}
+	dev := store.Device{AID: d.AID, Kind: d.Kind, Name: name, Features: feats, Limits: lim, MaxRisk: lim.MaxRisk, Added: now(), Via: via}
+	already, err := c.node.Allowed(d.AID)
+	if err != nil {
+		return dev, fail("node_unavailable", "%v", err)
+	}
+	if !already {
+		if err := c.node.AllowPeer(d.AID); err != nil {
+			return dev, fail("node_refused", "%v", err)
+		}
+		dev.AllowedByUs = true
+	}
+	if err := c.st.PutDevice(dev); err != nil {
+		return dev, err
+	}
+	c.st.Audit(d.AID, "device_added", map[string]any{"kind": d.Kind, "name": name, "via": via, "features": feats})
+	c.logf("device added: %s %s (%s)", d.Kind, name, short(d.AID))
+	return dev, nil
+}
+
+// RemoveDevice takes a device out of the group, and off the allow list when
+// the Inbox put it there.
+func (c *Core) RemoveDevice(aid string) error {
+	d, ok, err := c.st.Device(aid)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fail("unknown_device", "no device %s", aid)
+	}
+	if d.AllowedByUs {
+		if err := c.node.RemovePeer(aid); err != nil {
+			c.logf("remove %s from the allow list: %v", short(aid), err)
+		}
+	}
+	c.st.Audit(aid, "device_removed", map[string]any{"name": d.Name})
+	return c.st.RemoveDevice(aid)
+}
+
+func short(aid string) string {
+	if len(aid) > 8 {
+		return "…" + aid[len(aid)-8:]
+	}
+	return aid
+}
+
+// ------------------------------------------------------------- fan-out
+
+// fanout queues m for every device in the group, shaped for each device.
+// Kinds a device did not declare are sent as notices; asks go as notices to
+// devices that cannot answer them. onlyTo limits the devices (nil for all).
+func (c *Core) fanout(m contract.Message, onlyTo map[string]bool) (int, error) {
+	devs, err := c.st.Devices()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, d := range devs {
+		if (onlyTo != nil && !onlyTo[d.AID]) || d.Kind == contract.DeviceRegistrar {
+			continue
+		}
+		lim := limitsOf(d)
+		out := m
+		ref := ""
+		switch m.Kind {
+		case contract.KindAsk:
+			ref = m.ID
+			if !d.Has(contract.FeatAsk) || !contract.Fits(m.Ask, lim) {
+				out = c.askAsNotice(m)
+			}
+		case contract.KindClose:
+			ref = m.ReplyTo
+			if !d.Has(contract.FeatAsk) {
+				continue
+			}
+		case contract.KindResult:
+			if !d.Has(contract.FeatResult) {
+				out = contract.Message{ID: m.ID, Kind: contract.KindNotice, At: m.At, Thread: m.Thread, Agent: m.Agent, Pri: m.Pri,
+					Text: c.resultLabel(m.Result.State) + m.Text}
+			}
+		case contract.KindStatus:
+			if !d.Has(contract.FeatStatus) {
+				continue
+			}
+		}
+		fitted := contract.Fit(out, lim)
+		if fitted.Kind == contract.KindResult && fitted.Text != out.Text {
+			r := *fitted.Result
+			r.More = true
+			fitted.Result = &r
+		}
+		body, _ := json.Marshal(fitted)
+		if err := c.st.Enqueue(store.Delivery{Device: d.AID, MsgID: m.ID, Kind: out.Kind, Ref: ref, Body: body}); err != nil {
+			return n, err
+		}
+		n++
+	}
+	c.kickOutbox()
+	return n, nil
+}
+
+func (c *Core) resultLabel(state string) string {
+	switch state {
+	case "failed":
+		return c.t("Failed: ", "未完成：")
+	case "cancelled":
+		return c.t("Cancelled: ", "已取消：")
+	}
+	return c.t("Done: ", "已完成：")
+}
+
+func (c *Core) askAsNotice(m contract.Message) contract.Message {
+	pri := contract.PriUrgent
+	return contract.Message{ID: m.ID, Kind: contract.KindNotice, At: m.At, Thread: m.Thread, Agent: m.Agent, Pri: &pri,
+		Text: c.t("Needs a decision on another device: ", "需要在其他设备上确认：") + m.Text}
+}
+
+// ------------------------------------------------------------- notices
+
+// NoticeRequest is a notice from an agent to the owner.
+type NoticeRequest struct {
+	Text   string `json:"text"`
+	Title  string `json:"title,omitempty"`
+	Thread string `json:"thread,omitempty"`
+	Agent  string `json:"agent,omitempty"`
+	Pri    *int   `json:"pri,omitempty"`
+	Kind   string `json:"kind,omitempty"` // "notice" (default) or "text"
+}
+
+// Notify sends a notice (or a plain text message) to every device.
+func (c *Core) Notify(r NoticeRequest) (string, int, error) {
+	if strings.TrimSpace(r.Text) == "" && r.Title == "" {
+		return "", 0, fail("bad_text", "empty notice")
+	}
+	kind := contract.KindNotice
+	prefix := "n-"
+	if r.Kind == contract.KindText {
+		kind, prefix = contract.KindText, "m-"
+	}
+	m := contract.Message{ID: contract.NewID(prefix), Kind: kind, At: now(), Text: r.Text, Title: r.Title,
+		Thread: c.thread(r.Thread), Agent: c.agent(r.Agent), Pri: r.Pri}
+	if m.Priority() == contract.PriUrgent && !c.allowUrgent(m.Thread) {
+		p := contract.PriNormal
+		m.Pri = &p
+	}
+	if err := contract.Validate(&m); err != nil {
+		return "", 0, err
+	}
+	c.st.PutMessage("", "out", m)
+	n, err := c.fanout(m, nil)
+	return m.ID, n, err
+}
+
+// At most three urgent notices per thread in ten minutes; later ones are
+// sent at normal priority.
+func (c *Core) allowUrgent(thread string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := now()
+	var keep []int64
+	for _, at := range c.urgent[thread] {
+		if t-at < 600 {
+			keep = append(keep, at)
+		}
+	}
+	if len(keep) >= 3 {
+		c.urgent[thread] = keep
+		return false
+	}
+	c.urgent[thread] = append(keep, t)
+	return true
+}
+
+func (c *Core) thread(t string) string {
+	if t == "" {
+		return c.cfg.Thread
+	}
+	return t
+}
+
+func (c *Core) agent(a string) string {
+	if a == "" {
+		return c.cfg.Agent
+	}
+	return a
+}
+
+// ------------------------------------------------------------- asks
+
+// AskRequest is a decision an agent asks the owner for.
+type AskRequest struct {
+	Text     string   `json:"text"`
+	Thread   string   `json:"thread,omitempty"`
+	Agent    string   `json:"agent,omitempty"`
+	Type     string   `json:"type,omitempty"` // approval (default) or choice
+	Risk     int      `json:"risk"`
+	Kind     string   `json:"kind,omitempty"`
+	Category string   `json:"category,omitempty"`
+	Options  []string `json:"options,omitempty"`
+	Deny     *int     `json:"deny,omitempty"`
+	Scopes   []string `json:"scopes,omitempty"`
+	TTL      int      `json:"ttl_s,omitempty"`
+	Reason   string   `json:"reason,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Preview  string   `json:"preview,omitempty"`
+	TaskID   string   `json:"task_id,omitempty"`
+	Source   string   `json:"source,omitempty"` // hook, mcp, cli
+	Headless bool     `json:"headless,omitempty"`
+}
+
+// CreateAsk stores an ask and sends it to every device. It fails with
+// no_surface when no device in the group can answer it.
+func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
+	if r.Type == "" {
+		r.Type = contract.AskApproval
+	}
+	ttl := r.TTL
+	if ttl <= 0 {
+		ttl = c.cfg.AskTTL
+		if r.Headless {
+			ttl = c.cfg.HeadlessTTL
+		}
+	}
+	ttl = min(ttl, contract.MaxTTL)
+	a := &contract.Ask{Type: r.Type, Risk: r.Risk, Kind: r.Kind, Category: r.Category, Expires: now() + int64(ttl),
+		Options: r.Options, Scopes: r.Scopes, Reason: r.Reason, Detail: r.Detail, Preview: r.Preview}
+	if r.Type == contract.AskApproval && len(a.Options) == 0 {
+		a.Options = []string{c.t("Allow once", "允许一次"), c.t("Deny", "拒绝")}
+	}
+	switch {
+	case r.Deny != nil:
+		a.Deny = *r.Deny
+	case r.Type == contract.AskApproval:
+		a.Deny = len(a.Options) - 1
+	}
+	if contract.HighRisk(a) {
+		a.Scopes = []string{contract.ScopeOnce}
+	}
+	pri := contract.PriUrgent
+	m := contract.Message{ID: contract.NewID("a-"), Kind: contract.KindAsk, At: now(), Text: r.Text, ReplyTo: r.TaskID,
+		Thread: c.thread(r.Thread), Agent: c.agent(r.Agent), Pri: &pri, Ask: a}
+	if err := contract.Validate(&m); err != nil {
+		return store.Ask{}, err
+	}
+	devs, err := c.st.Devices()
+	if err != nil {
+		return store.Ask{}, err
+	}
+	answerable := 0
+	for _, d := range devs {
+		if d.Has(contract.FeatAsk) && contract.Fits(a, limitsOf(d)) {
+			answerable++
+		}
+	}
+	if answerable == 0 {
+		return store.Ask{}, fail("no_surface", "no device in the owner's group can answer this request")
+	}
+	rec := store.Ask{Msg: m, TaskID: r.TaskID, State: "waiting", Source: r.Source}
+	if err := c.st.PutAsk(rec); err != nil {
+		return rec, err
+	}
+	c.waiter(m.ID)
+	c.st.Audit(m.ID, "ask_created", map[string]any{"risk": a.Risk, "category": a.Category, "expires": a.Expires, "source": r.Source, "devices": answerable})
+	if r.TaskID != "" {
+		c.st.SetTaskState(r.TaskID, "claimed", "")
+	}
+	if _, err := c.fanout(m, nil); err != nil {
+		return rec, err
+	}
+	c.logf("ask %s (risk %d) sent to %d devices", m.ID, a.Risk, len(devs))
+	return rec, nil
+}
+
+// WaitAsk blocks until the ask is decided or ctx ends, and returns it.
+func (c *Core) WaitAsk(ctx context.Context, id string) (store.Ask, error) {
+	for {
+		ch := c.waiter(id)
+		a, ok, err := c.st.Ask(id)
+		if err != nil {
+			return a, err
+		}
+		if !ok {
+			return a, fail("unknown_request", "no ask %s", id)
+		}
+		if a.State != "waiting" {
+			c.wake(id)
+			return a, nil
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return a, nil
+		}
+	}
+}
+
+// CancelAsk withdraws an ask (the agent no longer needs it).
+func (c *Core) CancelAsk(id string) error {
+	a, won, err := c.st.DecideAsk(id, store.Decision{State: "cancelled"})
+	if err != nil {
+		return err
+	}
+	if !won {
+		return fail("closed", "the ask %s was already %s", id, a.State)
+	}
+	c.closeAsk(a, contract.CloseCancelled, "", nil)
+	return nil
+}
+
+// closeAsk wakes the agent's waiters and tells the devices that hold the ask.
+func (c *Core) closeAsk(a store.Ask, reason, byName string, choice *int) {
+	c.wake(a.Msg.ID)
+	holders, err := c.st.CancelPending(a.Msg.ID)
+	if err != nil {
+		c.logf("close %s: %v", a.Msg.ID, err)
+		return
+	}
+	only := map[string]bool{}
+	for _, h := range holders {
+		if h != a.ByAID {
+			only[h] = true
+		}
+	}
+	if len(only) == 0 {
+		return
+	}
+	m := contract.Message{ID: contract.NewID("c-"), Kind: contract.KindClose, At: now(), ReplyTo: a.Msg.ID, Thread: a.Msg.Thread,
+		Close: &contract.Close{Reason: reason, By: byName, Choice: choice}}
+	c.fanout(m, only)
+}
+
+func (c *Core) expireAsks() {
+	ids, err := c.st.ExpiredAsks(now())
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		a, won, err := c.st.DecideAsk(id, store.Decision{State: "expired"})
+		if err != nil || !won {
+			continue
+		}
+		c.st.Audit(id, "ask_expired", nil)
+		c.logf("ask %s expired (denied)", id)
+		c.closeAsk(a, contract.CloseExpired, "", nil)
+	}
+}
+
+func boolp(b bool) *bool { return &b }
+
+// answer arbitrates an answer from an owner device. The first valid answer
+// to reach the Inbox decides; device clocks play no part.
+func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
+	ack := contract.Ack{ID: m.ID, State: "delivered", Accepted: boolp(false)}
+	a, ok, err := c.st.Ask(m.ReplyTo)
+	if err != nil || !ok {
+		ack.Reason = contract.ReasonUnknown
+		return ack
+	}
+	if a.State != "waiting" {
+		ack.Reason = contract.ReasonClosed
+		if a.State == "expired" {
+			ack.Reason = contract.ReasonExpired
+		}
+		ack.By, ack.Choice = a.ByName, a.Choice
+		return ack
+	}
+	ask := a.Msg.Ask
+	if now() >= ask.Expires {
+		c.expireAsks()
+		ack.Reason = contract.ReasonExpired
+		return ack
+	}
+	choice := *m.Answer.Choice
+	if choice < 0 || choice >= len(ask.Options) {
+		ack.Reason = contract.ReasonBadChoice
+		return ack
+	}
+	scope := m.Answer.Scope
+	if scope == "" {
+		scope = contract.ScopeOnce
+	}
+	lim := limitsOf(d)
+	if choice != ask.Deny {
+		risk := ask.Risk
+		if contract.HighRisk(ask) {
+			risk = 2
+		}
+		if risk > lim.MaxRisk || (contract.HighRisk(ask) && !m.Answer.Hold) {
+			ack.Reason = contract.ReasonNeedsHold
+			c.st.Audit(a.Msg.ID, "answer_refused", map[string]any{"by": d.AID, "reason": ack.Reason, "risk": risk, "max_risk": lim.MaxRisk})
+			return ack
+		}
+		allowed := contract.ScopesOf(ask)
+		if lim.Detail == 0 {
+			allowed = []string{contract.ScopeOnce}
+		}
+		if !slices.Contains(allowed, scope) || (scope == contract.ScopeTimed && (m.Answer.Auth != "device" || m.Answer.Until <= now() || m.Answer.Until > now()+contract.MaxTTL)) {
+			ack.Reason = contract.ReasonScopeNotAllowed
+			return ack
+		}
+	} else {
+		scope = ""
+	}
+	state := "chosen"
+	if ask.Type == contract.AskApproval {
+		state = "allowed"
+		if choice == ask.Deny {
+			state = "denied"
+		}
+	}
+	dec, won, err := c.st.DecideAsk(a.Msg.ID, store.Decision{State: state, Choice: &choice, Scope: scope, Until: m.Answer.Until,
+		ByAID: d.AID, ByName: d.Name, Text: m.Answer.Text})
+	if err != nil {
+		ack.Reason = "internal"
+		return ack
+	}
+	if !won {
+		ack.Reason, ack.By, ack.Choice = contract.ReasonClosed, dec.ByName, dec.Choice
+		return ack
+	}
+	c.st.Audit(a.Msg.ID, "ask_decided", map[string]any{"by": d.AID, "state": state, "choice": choice, "scope": scope})
+	c.logf("ask %s %s by %s", a.Msg.ID, state, d.Name)
+	c.closeAsk(dec, contract.CloseAnswered, d.Name, &choice)
+	ack.Accepted = boolp(true)
+	ack.Choice = &choice
+	ack.By = d.Name
+	return ack
+}
+
+// ------------------------------------------------------------- incoming
+
+// IncomingFile is an attachment of an incoming call.
+type IncomingFile struct {
+	Name string
+	Mime string
+	Data []byte
+}
+
+// Receive handles a message.send/1 call from caller (verified by the node).
+func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) (contract.Ack, error) {
+	if caller == "" {
+		return contract.Ack{}, fail("no_caller", "the call has no verified caller")
+	}
+	if err := contract.Validate(&m); err != nil {
+		return contract.Ack{}, err
+	}
+	if !contract.KnownKind(m.Kind) {
+		m.Kind = contract.KindText
+	}
+	d, owner, err := c.st.Device(caller)
+	if err != nil {
+		return contract.Ack{}, err
+	}
+	if !owner {
+		return c.fromFriend(caller, m)
+	}
+	c.st.TouchDevice(caller)
+	if m.Thread == "" {
+		m.Thread = c.cfg.Thread
+	}
+	fresh, prev, err := c.st.PutMessage(caller, "in", m)
+	if err != nil {
+		return contract.Ack{}, err
+	}
+	if !fresh && prev != "" {
+		var ack contract.Ack
+		if json.Unmarshal([]byte(prev), &ack) == nil {
+			return ack, nil // a repeated call gets the first answer
+		}
+	}
+	ack := contract.Ack{ID: m.ID, State: "delivered"}
+	switch m.Kind {
+	case contract.KindAnswer:
+		ack = c.answer(d, m)
+	case contract.KindTask:
+		if m.Task != nil && m.Task.Op == "cancel" {
+			if err := c.st.SetTaskState(m.ReplyTo, "cancelled", ""); err != nil {
+				ack.Task, ack.Reason = "refused", contract.ReasonUnknown
+			} else {
+				ack.Task = "cancelled"
+			}
+			break
+		}
+		ack.Task = c.newTask(caller, m, files)
+	case contract.KindText, contract.KindVoice, contract.KindQuick:
+		if t, ok, _ := c.st.OpenTask(m.Thread); ok && t.State == "claimed" {
+			c.st.AddTaskInput(t.ID, m.ID, m.Text)
+			ack.Task = "input"
+		} else {
+			ack.Task = c.newTask(caller, m, files)
+		}
+	}
+	b, _ := json.Marshal(ack)
+	c.st.SetAck(caller, m.ID, string(b))
+	c.signalMessages()
+	return ack, nil
+}
+
+func (c *Core) newTask(caller string, m contract.Message, files []IncomingFile) string {
+	t := store.Task{ID: m.ID, Thread: m.Thread, From: caller, Text: m.Text, State: "open"}
+	for _, f := range files {
+		if len(f.Data) == 0 || len(f.Data) > 2<<20 {
+			continue
+		}
+		p := filepath.Join(c.lay.Files(), safeName(m.ID)+".ul")
+		if os.WriteFile(p, f.Data, 0o600) == nil {
+			t.Voice = p
+		}
+		break
+	}
+	if t.Text == "" && t.Voice != "" {
+		t.Text = c.t("(voice message without a transcript)", "（语音消息，没有转写）")
+	}
+	fresh, err := c.st.PutTask(t)
+	if err != nil {
+		return "refused"
+	}
+	if fresh {
+		c.logf("task %s from %s: %s", t.ID, short(caller), contract.Clip(t.Text, 80))
+		c.signalTasks()
+	}
+	return "accepted"
+}
+
+// safeName turns a message id (already limited to [A-Za-z0-9._:-]) into a
+// file name.
+func safeName(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == ':' || r == '/' || r == '\\' {
+			return '_'
+		}
+		return r
+	}, strings.TrimLeft(s, "."))
+}
+
+// A friend (on the node's allow list, not in the device group) may send a
+// person-to-person message; it is kept and the owner is told.
+func (c *Core) fromFriend(caller string, m contract.Message) (contract.Ack, error) {
+	switch m.Kind {
+	case contract.KindText, contract.KindVoice, contract.KindQuick, contract.KindNotice:
+	default:
+		return contract.Ack{}, fail(contract.ReasonNotOwner, "only the owner's devices may send %s", m.Kind)
+	}
+	m.Thread = "friend:" + caller[len(caller)-8:]
+	fresh, _, err := c.st.PutMessage(caller, "in", m)
+	if err != nil {
+		return contract.Ack{}, err
+	}
+	if fresh {
+		c.Notify(NoticeRequest{Text: c.t("Message from ", "来自 ") + short(caller) + c.t(": ", "：") + m.Text, Thread: m.Thread})
+		c.signalMessages()
+	}
+	return contract.Ack{ID: m.ID, State: "delivered"}, nil
+}
+
+// ------------------------------------------------------------- tasks
+
+// NextTask claims the oldest open task of a thread (any thread when empty),
+// waiting up to wait for one to arrive.
+func (c *Core) NextTask(ctx context.Context, thread string, wait time.Duration) (store.Task, bool, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		c.mu.Lock()
+		sig := c.taskSig
+		c.mu.Unlock()
+		t, ok, err := c.st.ClaimTask(thread)
+		if err != nil || ok {
+			if ok {
+				c.Progress(t.ID, "running", "")
+			}
+			return t, ok, err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return t, false, nil
+		}
+		select {
+		case <-sig:
+		case <-time.After(left):
+		case <-ctx.Done():
+			return t, false, nil
+		}
+	}
+}
+
+// TaskInput returns follow-up messages the owner sent to a running task.
+func (c *Core) TaskInput(id string) ([]string, error) { return c.st.TakeTaskInput(id) }
+
+// Progress reports the state of a task to devices that show progress.
+func (c *Core) Progress(id, state, step string) error {
+	t, ok, err := c.st.Task(id)
+	if err != nil || !ok {
+		return fail("unknown_task", "no task %s", id)
+	}
+	if state == "" {
+		state = "running"
+	}
+	m := contract.Message{ID: contract.NewID("m-"), Kind: contract.KindStatus, At: now(), ReplyTo: t.ID, Thread: t.Thread,
+		Agent: c.cfg.Agent, Status: &contract.Status{State: state, Step: step}}
+	if err := contract.Validate(&m); err != nil {
+		return err
+	}
+	_, err = c.fanout(m, nil)
+	return err
+}
+
+// Finish ends a task and sends its result to every device.
+func (c *Core) Finish(id, state, text, agent string) error {
+	t, ok, err := c.st.Task(id)
+	if err != nil || !ok {
+		return fail("unknown_task", "no task %s", id)
+	}
+	if state == "" {
+		state = "done"
+	}
+	if err := c.st.SetTaskState(id, state, text); err != nil {
+		return err
+	}
+	m := contract.Message{ID: contract.NewID("r-"), Kind: contract.KindResult, At: now(), ReplyTo: t.ID, Thread: t.Thread,
+		Agent: c.agent(agent), Text: text, Result: &contract.Result{State: state}}
+	if err := contract.Validate(&m); err != nil {
+		return err
+	}
+	c.st.PutMessage("", "out", m)
+	_, err = c.fanout(m, nil)
+	return err
+}
+
+// ------------------------------------------------------------- pairing
+
+// OpenPair opens a pairing window and returns the pairing text.
+func (c *Core) OpenPair(minutes int) (contract.PairText, error) {
+	if minutes <= 0 || minutes > 10 {
+		minutes = 3
+	}
+	if !c.Writer {
+		return contract.PairText{}, fail("not_writer", "another program owns this node's service declarations; pair through it")
+	}
+	code := contract.NewPairCode()
+	exp := now() + int64(minutes*60)
+	if err := c.st.OpenPair(code, exp); err != nil {
+		return contract.PairText{}, err
+	}
+	if err := c.node.Publish([]map[string]any{{"id": contract.CapPair, "per_caller_per_min": json.Number("5"), "per_caller_inflight": json.Number("1"), "max_args_bytes": json.Number("8192")}}, nil); err != nil {
+		return contract.PairText{}, fail("node_refused", "publish %s: %v", contract.CapPair, err)
+	}
+	go func() {
+		time.Sleep(time.Duration(minutes)*time.Minute + 2*time.Second)
+		if code2, _, _, ok := c.st.PairWindow(); ok && code2 == code {
+			c.st.ClosePair()
+		}
+		c.unpublishPair()
+	}()
+	c.logf("pairing window open for %d minutes", minutes)
+	return contract.PairText{AID: c.self, Code: code, Name: c.cfg.Name, Exp: exp}, nil
+}
+
+func (c *Core) unpublishPair() {
+	if _, _, _, open := c.st.PairWindow(); open {
+		return
+	}
+	if err := c.node.Publish(nil, []string{contract.CapPair}); err != nil {
+		c.logf("withdraw %s: %v", contract.CapPair, err)
+	}
+}
+
+// Pair handles inbox.pair/1.
+func (c *Core) Pair(caller string, args contract.PairArgs) (contract.PairReply, error) {
+	code, exp, tries, ok := c.st.PairWindow()
+	if !ok || now() > exp {
+		return contract.PairReply{}, fail("no_window", "no pairing window is open")
+	}
+	if tries >= 5 {
+		c.st.ClosePair()
+		c.unpublishPair()
+		return contract.PairReply{}, fail("no_window", "too many attempts")
+	}
+	c.st.PairTry()
+	if caller == "" || len(args.Devices) == 0 || args.Devices[0].AID != caller {
+		return contract.PairReply{}, fail("bad_pair", "the first device must be the caller")
+	}
+	if !contract.CheckPairProof(args.Proof, code, caller, c.self) {
+		c.st.Audit(caller, "pair_refused", map[string]any{"tries": tries + 1})
+		return contract.PairReply{}, fail("bad_proof", "the pairing proof does not match")
+	}
+	if len(args.Devices) > 8 {
+		return contract.PairReply{}, fail("bad_pair", "at most 8 devices at once")
+	}
+	var added []string
+	for _, d := range args.Devices {
+		if _, err := c.AddDevice(d, caller); err != nil {
+			return contract.PairReply{}, err
+		}
+		added = append(added, d.Name)
+	}
+	c.st.ClosePair()
+	c.unpublishPair()
+	c.logf("paired: %s", strings.Join(added, ", "))
+	return contract.PairReply{OK: true, Inbox: contract.PairInbox{AID: c.self, Name: c.cfg.Name, Features: contract.InboxFeatures}}, nil
+}
+
+// ------------------------------------------------------------- delivery
+
+// Run starts the delivery and expiry loops and blocks until ctx ends.
+func (c *Core) Run(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	poll := time.NewTicker(2 * time.Second)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.kick:
+			c.sendDue(ctx)
+		case <-tick.C:
+			c.expireAsks()
+			c.sendDue(ctx)
+		case <-poll.C:
+			c.pollSent(ctx)
+		}
+	}
+}
+
+// Retry delays after a failed hand-over or an unanswered call: the node
+// itself keeps an envelope for 14 days, so these cover the node being down
+// or a call that failed for want of an answer.
+var backoff = []int64{5, 15, 60, 300, 900, 1800, 3600, 3600}
+
+func (c *Core) sendDue(ctx context.Context) {
+	due, err := c.st.DueDeliveries(now(), 16)
+	if err != nil {
+		c.logf("outbox: %v", err)
+		return
+	}
+	for _, d := range due {
+		if d.Kind == contract.KindAsk || d.Kind == contract.KindClose {
+			if a, ok, _ := c.st.Ask(d.Ref); ok && d.Kind == contract.KindAsk && a.State != "waiting" {
+				c.st.Retry(d.Seq, 0, "the ask was closed before delivery", true)
+				continue
+			}
+		}
+		var args json.RawMessage = d.Body
+		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		task, err := c.node.Invoke(cctx, d.Device, contract.CapMessage, args, nil, fmt.Sprintf("inbox-%s-%d-%d", d.MsgID, d.Seq, d.Attempts))
+		cancel()
+		if err != nil {
+			var rpc *node.RPCError
+			final := errors.As(err, &rpc) && rpc.Permanent() || d.Attempts+1 >= len(backoff)
+			c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], err.Error(), final)
+			c.st.BumpAttempt(d.Seq)
+			c.logf("send %s to %s: %v", d.MsgID, short(d.Device), err)
+			continue
+		}
+		c.st.MarkSent(d.Seq, task.ID)
+		if task.Terminal() {
+			c.settle(d, task)
+		}
+	}
+}
+
+func (c *Core) pollSent(ctx context.Context) {
+	sent, err := c.st.InFlight()
+	if err != nil {
+		return
+	}
+	for _, d := range sent {
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		task, err := c.node.Get(cctx, d.Device, d.A2ATask)
+		cancel()
+		if err != nil {
+			var rpc *node.RPCError
+			if errors.As(err, &rpc) && rpc.Permanent() {
+				c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], err.Error(), d.Attempts >= len(backoff))
+			}
+			continue
+		}
+		if task.Terminal() {
+			c.settle(d, task)
+		}
+	}
+}
+
+// Reasons after which repeating a call cannot help.
+var permanentReasons = []string{"denied", "not_allowed", "capability_not_public", "no_such_capability", "files_count", "too_large", "bad_", "invalid", "not_owner"}
+
+func (c *Core) settle(d store.Delivery, task node.Task) {
+	if task.State == "completed" {
+		c.st.MarkDone(d.Seq, string(task.Observed))
+		c.st.TouchDevice(d.Device)
+		return
+	}
+	reason := task.Reason
+	if reason == "" {
+		reason = task.State
+	}
+	final := d.Attempts >= len(backoff)
+	for _, p := range permanentReasons {
+		if strings.Contains(reason, p) {
+			final = true
+		}
+	}
+	if d.Kind == contract.KindAsk {
+		if a, ok, _ := c.st.Ask(d.Ref); !ok || a.State != "waiting" {
+			final = true
+		}
+	}
+	c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], reason, final)
+	c.logf("delivery of %s to %s ended %s (%s)%s", d.MsgID, short(d.Device), task.State, reason, map[bool]string{true: "; given up", false: "; will retry"}[final])
+}
+
+// ------------------------------------------------------------- status
+
+// Status summarises the Inbox.
+type Status struct {
+	AID      string         `json:"aid"`
+	Name     string         `json:"name"`
+	Version  string         `json:"version"`
+	Writer   bool           `json:"config_writer"`
+	Devices  []store.Device `json:"devices"`
+	Pending  []store.Ask    `json:"pending"`
+	Outbox   map[string]int `json:"outbox"`
+	NodeUp   bool           `json:"node_up"`
+	NodeName string         `json:"node_version,omitempty"`
+}
+
+func (c *Core) Status() Status {
+	devs, _ := c.st.Devices()
+	pend, _ := c.st.PendingAsks()
+	s := Status{AID: c.self, Name: c.cfg.Name, Version: c.Version, Writer: c.Writer, Devices: devs, Pending: pend, Outbox: c.st.OutboxCounts()}
+	if ns, err := c.node.Status(); err == nil {
+		s.NodeUp, s.NodeName = true, ns.Version
+	}
+	return s
+}

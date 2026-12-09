@@ -1,0 +1,654 @@
+// Command anet-inbox runs ANet Inbox: the layer between people's devices
+// (ANet Card, ANetHi, desktops) and the agents on a machine that runs the
+// anet daemon.
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ANetResearch/ANet-Inbox/contract"
+	"github.com/ANetResearch/ANet-Inbox/internal/core"
+	"github.com/ANetResearch/ANet-Inbox/internal/hooks"
+	"github.com/ANetResearch/ANet-Inbox/internal/localapi"
+	"github.com/ANetResearch/ANet-Inbox/internal/mcp"
+	"github.com/ANetResearch/ANet-Inbox/internal/node"
+	"github.com/ANetResearch/ANet-Inbox/internal/paths"
+	"github.com/ANetResearch/ANet-Inbox/internal/service"
+	"github.com/ANetResearch/ANet-Inbox/internal/store"
+)
+
+var version = "0.1.0-dev"
+
+const usage = `anet-inbox: the layer between the owner's devices and the agents on this machine
+
+Usage:
+  anet-inbox install [--anet PATH] [--name NAME] [--lang en|zh] [--yes]
+                                   declare the Inbox's capabilities on the anet node
+  anet-inbox uninstall [--anet PATH] [--yes]
+  anet-inbox serve                 run the Inbox (keep it running)
+  anet-inbox status                node, devices, pending requests, delivery queue
+
+  anet-inbox notify [--pri 0|1|2] [--title T] [--thread T] TEXT
+  anet-inbox send TEXT             a plain message to every device
+  anet-inbox ask [--risk 0|1|2] [--category C] [--option O]... [--ttl S] [--no-wait] TEXT
+                                   exit status: 0 allowed or chosen, 1 denied,
+                                   2 expired, 3 no device can answer, 4 error
+  anet-inbox inbox [--thread T] [--follow]
+  anet-inbox tasks next [--wait S] [--thread T]
+  anet-inbox tasks input ID
+  anet-inbox tasks progress ID [STEP]
+  anet-inbox tasks finish ID [--failed] TEXT
+
+  anet-inbox pair [--minutes N]    open a pairing window and show the pairing text
+  anet-inbox devices               list the owner's devices
+  anet-inbox devices add AID --kind card|phone|desktop [--name N] [--features ask,result]
+  anet-inbox devices remove AID
+
+  anet-inbox hooks install claude [--settings PATH] [--yes]
+  anet-inbox hooks uninstall claude [--settings PATH]
+  anet-inbox hook permission|prompt|stop|notification   (called by Claude Code)
+  anet-inbox mcp                   MCP server on stdio (tools: notify, ask, send,
+                                   next_task, task_input, report_progress, finish_task, inbox)
+
+Environment: ANET_INBOX_DIR (default ~/.anet-inbox), ANET_DATA_DIR (the anet node's data directory).
+`
+
+func main() {
+	log.SetFlags(0)
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	lay, err := paths.Default()
+	if err != nil {
+		log.Fatal(err)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	switch cmd {
+	case "serve":
+		err = serve(lay)
+	case "install":
+		err = install(lay, args)
+	case "uninstall":
+		err = uninstall(lay, args)
+	case "status":
+		err = status(lay)
+	case "notify", "send":
+		err = notify(lay, cmd, args)
+	case "ask":
+		os.Exit(ask(lay, args))
+	case "inbox":
+		err = inbox(lay, args)
+	case "tasks":
+		err = tasks(lay, args)
+	case "pair":
+		err = pair(lay, args)
+	case "devices":
+		err = devices(lay, args)
+	case "hook":
+		if len(args) < 1 {
+			log.Fatal("usage: anet-inbox hook permission|prompt|stop|notification")
+		}
+		os.Exit(hooks.Run(args[0], lay, os.Stdin, os.Stdout, os.Stderr))
+	case "hooks":
+		err = hooksCmd(lay, args)
+	case "mcp":
+		err = mcp.Serve(localapi.NewClient(lay.LocalSocket()), os.Stdin, os.Stdout, version)
+	case "version", "--version", "-v":
+		fmt.Println("anet-inbox", version)
+	case "help", "--help", "-h":
+		fmt.Print(usage)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		var api *localapi.APIError
+		if errors.As(err, &api) {
+			log.Fatalf("anet-inbox: %s", api.Error())
+		}
+		log.Fatalf("anet-inbox: %v", err)
+	}
+}
+
+func client(lay paths.Layout) *localapi.Client { return localapi.NewClient(lay.LocalSocket()) }
+
+func ctx() context.Context {
+	c, _ := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	return c
+}
+
+// ------------------------------------------------------------- serve
+
+func serve(lay paths.Layout) error {
+	if err := lay.Ensure(); err != nil {
+		return err
+	}
+	cfg, err := lay.LoadConfig()
+	if err != nil {
+		return err
+	}
+	logger := log.New(os.Stderr, "", log.LstdFlags)
+	logf := func(f string, a ...any) { logger.Printf(f, a...) }
+	st, err := store.Open(lay.DB())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	nc := node.New(cfg.AnetDataDir)
+	var ns node.Status
+	for i := 0; ; i++ {
+		if ns, err = nc.Status(); err == nil {
+			break
+		}
+		if i == 0 {
+			logf("waiting for the anet node (%s): %v", cfg.AnetDataDir, err)
+		}
+		time.Sleep(3 * time.Second)
+	}
+	token, err := ensureToken(lay)
+	if err != nil {
+		return err
+	}
+	c := core.New(st, nc, lay, cfg, ns.AID, logf)
+	c.Version = version
+	c.Writer = node.ForeignWriter() == ""
+
+	svcLn, err := listenUnix(lay.ServiceSocket())
+	if err != nil {
+		return err
+	}
+	localLn, err := listenUnix(lay.LocalSocket())
+	if err != nil {
+		return err
+	}
+	cx := ctx()
+	go http.Serve(svcLn, service.Handler(c, func() string { return token }))
+	srv := &http.Server{Handler: localapi.Handler(c)}
+	go srv.Serve(localLn)
+	logf("anet-inbox %s serving node %s (anet %s); devices: %d", version, ns.AID, ns.Version, len(c.Status().Devices))
+	c.Run(cx)
+	logf("stopping")
+	svcLn.Close()
+	localLn.Close()
+	return nil
+}
+
+func listenUnix(path string) (net.Listener, error) {
+	if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
+		conn.Close()
+		return nil, fmt.Errorf("another Inbox is already serving %s", path)
+	}
+	os.Remove(path)
+	old := syscall.Umask(0o177)
+	ln, err := net.Listen("unix", path)
+	syscall.Umask(old)
+	if err != nil {
+		return nil, err
+	}
+	os.Chmod(path, 0o600)
+	return ln, nil
+}
+
+func ensureToken(lay paths.Layout) (string, error) {
+	if b, err := os.ReadFile(lay.ServiceToken()); err == nil && len(strings.TrimSpace(string(b))) >= 32 {
+		return strings.TrimSpace(string(b)), nil
+	}
+	var r [32]byte
+	rand.Read(r[:])
+	tok := hex.EncodeToString(r[:])
+	return tok, paths.WriteFileAtomic(lay.ServiceToken(), []byte(tok+"\n"), 0o600)
+}
+
+// ------------------------------------------------------------- install
+
+func confirm(yes bool, question string) bool {
+	if yes {
+		return true
+	}
+	fmt.Fprintf(os.Stderr, "%s [y/N] ", question)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line = strings.ToLower(strings.TrimSpace(line))
+	return line == "y" || line == "yes"
+}
+
+func offers() []node.Offer {
+	return []node.Offer{
+		{ID: contract.CapMessage, Route: service.RouteMessage, Description: "ANet Inbox: messages, requests and answers between the owner's devices and the agents on this machine."},
+		{ID: contract.CapPair, Route: service.RoutePair, Description: "ANet Inbox: join the owner's device group with a one-time pairing code."},
+	}
+}
+
+// The public entry of message.send/1: only peers on the allow list (the
+// owner's devices and friends), with one voice file per call.
+func messagePublic() map[string]any {
+	return map[string]any{
+		"id": contract.CapMessage, "allow_only": true,
+		"per_caller_per_min": json.Number("60"), "per_caller_inflight": json.Number("4"), "max_args_bytes": json.Number("16384"),
+		// No file rule: anet 0.3.9 takes files only in the exact number a
+		// rule fixes, so a rule for voice clips would refuse every call
+		// without one. Devices send voice messages as their transcript.
+		"discard": true,
+	}
+}
+
+func install(lay paths.Layout, args []string) error {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	anet := fs.String("anet", "anet", "the anet binary that controls the node")
+	name := fs.String("name", "", "the name devices show for this Inbox (default: host name)")
+	lang := fs.String("lang", "", "language of the texts the Inbox writes: en or zh")
+	yes := fs.Bool("yes", false, "do not ask for confirmation")
+	fs.Parse(args)
+	if err := lay.Ensure(); err != nil {
+		return err
+	}
+	cfg, err := lay.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if *name != "" {
+		cfg.Name = *name
+	}
+	if *lang == "zh" || *lang == "en" {
+		cfg.Lang = *lang
+	}
+	if err := lay.SaveConfig(cfg); err != nil {
+		return err
+	}
+	if w := node.ForeignWriter(); w != "" {
+		return fmt.Errorf("%s manages this node's service declarations; install through it (it reads %s)", w, filepath.Join(lay.Root, "service.d"))
+	}
+	nc := node.New(cfg.AnetDataDir)
+	ns, err := nc.Status()
+	if err != nil {
+		return fmt.Errorf("the anet node in %s is not running (start it with: anet up): %w", cfg.AnetDataDir, err)
+	}
+	if _, err := ensureToken(lay); err != nil {
+		return err
+	}
+	fmt.Printf("Node %s (anet %s), data directory %s\n", ns.AID, ns.Version, cfg.AnetDataDir)
+	fmt.Printf("The Inbox will declare %s and %s in the node's config.json (other sections are kept byte for byte,\n", contract.CapMessage, contract.CapPair)
+	fmt.Printf("with a backup), restart the node once, and offer %s to the peers on the node's allow list.\n", contract.CapMessage)
+	if !confirm(*yes, "Proceed?") {
+		return errors.New("not installed")
+	}
+	changed, err := nc.Declare(offers(), lay.ServiceSocket(), lay.ServiceToken())
+	if err != nil {
+		return err
+	}
+	if changed {
+		fmt.Println("Restarting the node …")
+		if err := nc.Restart(resolve(*anet)); err != nil {
+			return err
+		}
+	}
+	if err := nc.Publish([]map[string]any{messagePublic()}, nil); err != nil {
+		return fmt.Errorf("offer %s: %w", contract.CapMessage, err)
+	}
+	fmt.Println("Installed. Keep `anet-inbox serve` running (for example as a systemd user service), then pair a device: anet-inbox pair")
+	return nil
+}
+
+func uninstall(lay paths.Layout, args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ExitOnError)
+	anet := fs.String("anet", "anet", "the anet binary that controls the node")
+	yes := fs.Bool("yes", false, "do not ask for confirmation")
+	fs.Parse(args)
+	cfg, err := lay.LoadConfig()
+	if err != nil {
+		return err
+	}
+	if !confirm(*yes, "Withdraw the Inbox's capabilities from the node and restart it?") {
+		return errors.New("not changed")
+	}
+	nc := node.New(cfg.AnetDataDir)
+	if err := nc.Publish(nil, []string{contract.CapMessage, contract.CapPair}); err != nil {
+		fmt.Fprintln(os.Stderr, "withdraw the public entries:", err)
+	}
+	changed, err := nc.Undeclare(lay.ServiceSocket())
+	if err != nil {
+		return err
+	}
+	if changed {
+		return nc.Restart(resolve(*anet))
+	}
+	return nil
+}
+
+func resolve(bin string) string {
+	if p, err := exec.LookPath(bin); err == nil {
+		return p
+	}
+	return bin
+}
+
+// ------------------------------------------------------------- commands
+
+func status(lay paths.Layout) error {
+	var s core.Status
+	if err := client(lay).Do(ctx(), "GET", "/v1/status", nil, &s); err != nil {
+		return err
+	}
+	fmt.Printf("ANet Inbox %s  %s\nnode       %s  (%s)\n", s.Version, s.Name, s.AID, map[bool]string{true: "running, anet " + s.NodeName, false: "not reachable"}[s.NodeUp])
+	fmt.Println("note       this is the ANet Inbox product; `anet inbox` is the node's own task list")
+	fmt.Printf("devices    %d\n", len(s.Devices))
+	for _, d := range s.Devices {
+		seen := "never"
+		if d.LastSeen > 0 {
+			seen = time.Unix(d.LastSeen, 0).Format("01-02 15:04")
+		}
+		fmt.Printf("  %-8s %-20s max risk %d  features %-22s last seen %s  %s\n", d.Kind, d.Name, d.MaxRisk, strings.Join(d.Features, ","), seen, d.AID)
+	}
+	fmt.Printf("pending    %d\n", len(s.Pending))
+	for _, a := range s.Pending {
+		fmt.Printf("  %s risk %d expires %s  %s\n", a.Msg.ID, a.Msg.Ask.Risk, time.Unix(a.Msg.Ask.Expires, 0).Format("15:04:05"), a.Msg.Text)
+	}
+	fmt.Printf("outbox     %v\n", s.Outbox)
+	return nil
+}
+
+func notify(lay paths.Layout, cmd string, args []string) error {
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	pri := fs.Int("pri", 1, "priority: 0 silent, 1 normal, 2 urgent")
+	title := fs.String("title", "", "title")
+	thread := fs.String("thread", "", "thread")
+	fs.Parse(args)
+	req := core.NoticeRequest{Text: strings.Join(fs.Args(), " "), Title: *title, Thread: *thread, Pri: pri}
+	if cmd == "send" {
+		req.Kind = contract.KindText
+	}
+	var r struct {
+		ID      string `json:"id"`
+		Devices int    `json:"devices"`
+	}
+	if err := client(lay).Do(ctx(), "POST", "/v1/notify", req, &r); err != nil {
+		return err
+	}
+	fmt.Printf("%s queued for %d devices\n", r.ID, r.Devices)
+	return nil
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
+
+func ask(lay paths.Layout, args []string) int {
+	fs := flag.NewFlagSet("ask", flag.ExitOnError)
+	risk := fs.Int("risk", 1, "0 low, 1 medium, 2 high")
+	category := fs.String("category", "", "exec, write, delete, send, read, files, calendar, pay, other")
+	ttl := fs.Int("ttl", 0, "seconds before the request expires")
+	noWait := fs.Bool("no-wait", false, "print the request id and return")
+	thread := fs.String("thread", "", "thread")
+	detail := fs.String("detail", "", "details for phones and desktops")
+	var opts multi
+	fs.Var(&opts, "option", "an option of a choice (repeat; 2–3 for a card)")
+	fs.Parse(args)
+	req := core.AskRequest{Text: strings.Join(fs.Args(), " "), Risk: *risk, Category: *category, TTL: *ttl, Thread: *thread, Detail: *detail, Source: "cli"}
+	if len(opts) > 0 {
+		req.Type, req.Options = contract.AskChoice, opts
+		d := len(opts) - 1
+		req.Deny = &d
+	}
+	path := "/v1/ask?wait=86400"
+	if *noWait {
+		path = "/v1/ask"
+	}
+	var r localapi.AskResult
+	err := client(lay).Do(context.Background(), "POST", path, req, &r)
+	if err != nil {
+		var api *localapi.APIError
+		if errors.As(err, &api) && api.Code == "no_surface" {
+			fmt.Fprintln(os.Stderr, "anet-inbox:", api.Error())
+			return 3
+		}
+		fmt.Fprintln(os.Stderr, "anet-inbox:", err)
+		return 4
+	}
+	switch r.State {
+	case "waiting":
+		fmt.Println(r.ID)
+		return 0
+	case "allowed":
+		fmt.Printf("allowed by %s\n", r.By)
+		return 0
+	case "chosen":
+		fmt.Printf("%s (by %s)\n", r.Option, r.By)
+		return 0
+	case "denied":
+		fmt.Printf("denied by %s\n", r.By)
+		return 1
+	default:
+		fmt.Println(r.State)
+		return 2
+	}
+}
+
+func inbox(lay paths.Layout, args []string) error {
+	fs := flag.NewFlagSet("inbox", flag.ExitOnError)
+	thread := fs.String("thread", "", "thread")
+	follow := fs.Bool("follow", false, "keep printing new messages")
+	limit := fs.Int("limit", 20, "messages")
+	fs.Parse(args)
+	cl := client(lay)
+	var after int64
+	c := ctx()
+	for {
+		var r struct {
+			Messages []store.Message `json:"messages"`
+		}
+		q := fmt.Sprintf("/v1/messages?thread=%s&after=%d&limit=%d", *thread, after, *limit)
+		if *follow && after > 0 {
+			q += "&wait=60"
+		}
+		if err := cl.Do(c, "GET", q, nil, &r); err != nil {
+			if c.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		for _, m := range r.Messages {
+			who := "→ devices"
+			if m.Dir == "in" {
+				who = "← " + shortAID(m.Peer)
+			}
+			fmt.Printf("%s %-12s %-7s %-18s %s\n", time.Unix(m.Received, 0).Format("01-02 15:04:05"), who, m.Msg.Kind, m.Msg.ID, m.Msg.Text)
+			after = max(after, m.Received)
+		}
+		if !*follow {
+			return nil
+		}
+		if after == 0 {
+			after = time.Now().Unix() - 1
+		}
+	}
+}
+
+func shortAID(a string) string {
+	if len(a) > 8 {
+		return "…" + a[len(a)-8:]
+	}
+	return a
+}
+
+func tasks(lay paths.Layout, args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: anet-inbox tasks next|input|progress|finish")
+	}
+	cl := client(lay)
+	switch args[0] {
+	case "next":
+		fs := flag.NewFlagSet("next", flag.ExitOnError)
+		wait := fs.Int("wait", 0, "seconds to wait")
+		thread := fs.String("thread", "", "thread")
+		fs.Parse(args[1:])
+		var r struct {
+			Task *store.Task `json:"task"`
+		}
+		if err := cl.Do(ctx(), "GET", fmt.Sprintf("/v1/tasks/next?wait=%d&thread=%s", *wait, *thread), nil, &r); err != nil {
+			return err
+		}
+		if r.Task == nil {
+			fmt.Println("no task")
+			return nil
+		}
+		b, _ := json.MarshalIndent(r.Task, "", "  ")
+		fmt.Println(string(b))
+	case "input":
+		if len(args) < 2 {
+			return errors.New("usage: anet-inbox tasks input ID")
+		}
+		var r struct {
+			Input []string `json:"input"`
+		}
+		if err := cl.Do(ctx(), "GET", "/v1/tasks/input?id="+args[1], nil, &r); err != nil {
+			return err
+		}
+		for _, s := range r.Input {
+			fmt.Println(s)
+		}
+	case "progress":
+		if len(args) < 2 {
+			return errors.New("usage: anet-inbox tasks progress ID [STEP]")
+		}
+		return cl.Do(ctx(), "POST", "/v1/tasks/progress", map[string]string{"ID": args[1], "Step": strings.Join(args[2:], " ")}, nil)
+	case "finish":
+		fs := flag.NewFlagSet("finish", flag.ExitOnError)
+		failed := fs.Bool("failed", false, "the task failed")
+		if len(args) < 2 {
+			return errors.New("usage: anet-inbox tasks finish ID [--failed] TEXT")
+		}
+		fs.Parse(args[2:])
+		state := "done"
+		if *failed {
+			state = "failed"
+		}
+		return cl.Do(ctx(), "POST", "/v1/tasks/finish", map[string]string{"ID": args[1], "State": state, "Text": strings.Join(fs.Args(), " ")}, nil)
+	default:
+		return errors.New("usage: anet-inbox tasks next|input|progress|finish")
+	}
+	return nil
+}
+
+func pair(lay paths.Layout, args []string) error {
+	fs := flag.NewFlagSet("pair", flag.ExitOnError)
+	minutes := fs.Int("minutes", 3, "how long the window stays open (1–10)")
+	fs.Parse(args)
+	var r struct {
+		Text    string `json:"text"`
+		Code    string `json:"code"`
+		Expires int64  `json:"expires"`
+	}
+	if err := client(lay).Do(ctx(), "POST", "/v1/pair", map[string]int{"minutes": *minutes}, &r); err != nil {
+		return err
+	}
+	fmt.Printf("Pairing is open until %s. On the Mac, paste this text into ANet Local (Cards → Add agent);\nin ANetHi, scan it or paste it:\n\n  %s\n\nCode: %s-%s\n", time.Unix(r.Expires, 0).Format("15:04:05"), r.Text, r.Code[:5], r.Code[5:])
+	return nil
+}
+
+func devices(lay paths.Layout, args []string) error {
+	cl := client(lay)
+	if len(args) == 0 || args[0] == "list" {
+		var r struct {
+			Devices []store.Device `json:"devices"`
+		}
+		if err := cl.Do(ctx(), "GET", "/v1/devices", nil, &r); err != nil {
+			return err
+		}
+		for _, d := range r.Devices {
+			fmt.Printf("%-8s %-20s max risk %d  %-22s %s\n", d.Kind, d.Name, d.MaxRisk, strings.Join(d.Features, ","), d.AID)
+		}
+		if len(r.Devices) == 0 {
+			fmt.Println("No devices. Pair one with: anet-inbox pair")
+		}
+		return nil
+	}
+	switch args[0] {
+	case "add":
+		if len(args) < 2 {
+			return errors.New("usage: anet-inbox devices add AID --kind card|phone|desktop [--name N] [--features ask,result]")
+		}
+		fs := flag.NewFlagSet("add", flag.ExitOnError)
+		kind := fs.String("kind", "card", "card, phone or desktop")
+		name := fs.String("name", "", "name")
+		features := fs.String("features", "", "features, comma separated (ask, result, status, read, voice)")
+		fs.Parse(args[2:])
+		d := contract.PairDevice{AID: args[1], Kind: *kind, Name: *name}
+		if *features != "" {
+			d.Features = strings.Split(*features, ",")
+		}
+		var out store.Device
+		if err := cl.Do(ctx(), "POST", "/v1/devices", d, &out); err != nil {
+			return err
+		}
+		fmt.Printf("Added %s %s (max risk %d); it is on the node's allow list.\n", out.Kind, out.Name, out.MaxRisk)
+	case "remove":
+		if len(args) < 2 {
+			return errors.New("usage: anet-inbox devices remove AID")
+		}
+		return cl.Do(ctx(), "POST", "/v1/devices/remove", map[string]string{"aid": args[1]}, nil)
+	default:
+		return errors.New("usage: anet-inbox devices [list|add|remove]")
+	}
+	return nil
+}
+
+func hooksCmd(lay paths.Layout, args []string) error {
+	if len(args) < 2 || args[1] != "claude" {
+		return errors.New("usage: anet-inbox hooks install|uninstall claude [--settings PATH] [--yes]")
+	}
+	fs := flag.NewFlagSet("hooks", flag.ExitOnError)
+	home, _ := os.UserHomeDir()
+	settings := fs.String("settings", filepath.Join(home, ".claude", "settings.json"), "the Claude Code settings file")
+	yes := fs.Bool("yes", false, "do not ask for confirmation")
+	fs.Parse(args[2:])
+	switch args[0] {
+	case "install":
+		bin, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		cfg, _ := lay.LoadConfig()
+		fmt.Printf("Claude Code will send its permission requests to the owner's devices before it prompts at the\nterminal, and report the end of long turns. The hooks are added to %s; a backup is kept.\n", *settings)
+		if !confirm(*yes, "Add the hooks?") {
+			return errors.New("not changed")
+		}
+		backup, err := hooks.InstallClaude(*settings, bin, cfg.AskTTL)
+		if err != nil {
+			return err
+		}
+		if backup != "" {
+			fmt.Println("Backup:", backup)
+		}
+		fmt.Println("Hooks added. Open /hooks in Claude Code once, or restart it, to load them.")
+	case "uninstall":
+		backup, err := hooks.UninstallClaude(*settings)
+		if err != nil {
+			return err
+		}
+		fmt.Println("Removed the Inbox's hooks. Backup:", backup)
+	default:
+		return errors.New("usage: anet-inbox hooks install|uninstall claude")
+	}
+	return nil
+}
+
+var _ = io.Discard
