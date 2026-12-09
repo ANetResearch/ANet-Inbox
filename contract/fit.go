@@ -31,6 +31,8 @@ func DefaultLimits(kind string) Limits {
 		return Limits{Text: 191, Summary: 120, Options: 3, OptionBytes: 18, Detail: 0, Voice: 256 << 10, MaxRisk: 1}
 	case DevicePhone:
 		return Limits{Text: 16000, Summary: 16000, Options: 8, OptionBytes: 64, Detail: 4096, Voice: 2 << 20, MaxRisk: 2}
+	case DeviceRegistrar:
+		return Limits{Text: 16000, Summary: 16000, Options: 8, OptionBytes: 64, Detail: 4096, Voice: 2 << 20, MaxRisk: 0}
 	default:
 		return Limits{Text: 16000, Summary: 16000, Options: 8, OptionBytes: 64, Detail: 4096, Voice: 2 << 20, MaxRisk: 2}
 	}

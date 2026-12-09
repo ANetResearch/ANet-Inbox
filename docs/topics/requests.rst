@@ -58,6 +58,7 @@ answered and its choice.
 
 An answer is refused when:
 
+* it comes from a registrar, which never decides a request (``not_owner``);
 * the request is already decided (``closed``) or has expired (``expired``);
 * the choice is not an option (``bad_choice``);
 * it allows above the device's highest risk, or allows a high-risk request

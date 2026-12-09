@@ -112,7 +112,11 @@ Kinds
 
 ``voice``
     A voice message: µ-law, 16 kHz, mono, attached as ``<id>.ul``; ``text``
-    holds its transcript when there is one.
+    holds its transcript when there is one. A device sends a voice message
+    to an Inbox as its transcript, without the audio: anet 0.3.9 accepts a
+    capability's files only in the exact number its file rule sets, and the
+    Inbox's ``message.send/1`` has no file rule so that calls without files
+    are accepted.
 
 ``quick``
     One of the device's quick replies.

@@ -18,8 +18,9 @@ The command prints a pairing text::
 
    anet-inbox:1;aid=bafy…;code=K7Q2M9XW4D;name=Workstation;exp=1765280000
 
-Enter the text on the device (ANet Local on a Mac accepts the text and
-registers its cards; ANetHi accepts it as text or as a QR code). The device
+Enter the text on the device. On a Mac, ANet Local takes it under
+*通讯 › 联系人 › 添加智能体* and registers the Mac's cards; ANetHi takes it as text
+or as a QR code. The device
 proves that it knows the code without sending it, and the Inbox adds it to
 the group. The window closes when it expires.
 

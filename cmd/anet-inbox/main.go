@@ -560,7 +560,7 @@ func pair(lay paths.Layout, args []string) error {
 	if err := client(lay).Do(ctx(), "POST", "/v1/pair", map[string]int{"minutes": *minutes}, &r); err != nil {
 		return err
 	}
-	fmt.Printf("Pairing is open until %s. On the Mac, paste this text into ANet Local (Cards → Add agent);\nin ANetHi, scan it or paste it:\n\n  %s\n\nCode: %s-%s\n", time.Unix(r.Expires, 0).Format("15:04:05"), r.Text, r.Code[:5], r.Code[5:])
+	fmt.Printf("Pairing is open until %s. On a Mac, paste this text into ANet Local (通讯 › 联系人 › 添加智能体),\nwhich registers its cards; in ANetHi, scan it or paste it:\n\n  %s\n\nCode: %s-%s\n", time.Unix(r.Expires, 0).Format("15:04:05"), r.Text, r.Code[:5], r.Code[5:])
 	return nil
 }
 

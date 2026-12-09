@@ -436,10 +436,11 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	if r.TaskID != "" {
 		c.st.SetTaskState(r.TaskID, "claimed", "")
 	}
-	if _, err := c.fanout(m, nil); err != nil {
+	sent, err := c.fanout(m, nil)
+	if err != nil {
 		return rec, err
 	}
-	c.logf("ask %s (risk %d) sent to %d devices", m.ID, a.Risk, len(devs))
+	c.logf("ask %s (risk %d) sent to %d devices", m.ID, a.Risk, sent)
 	return rec, nil
 }
 
@@ -523,6 +524,11 @@ func boolp(b bool) *bool { return &b }
 // to reach the Inbox decides; device clocks play no part.
 func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 	ack := contract.Ack{ID: m.ID, State: "delivered", Accepted: boolp(false)}
+	if d.Kind == contract.DeviceRegistrar {
+		// A registrar only registers others; it never decides a request.
+		ack.Reason = contract.ReasonNotOwner
+		return ack
+	}
 	a, ok, err := c.st.Ask(m.ReplyTo)
 	if err != nil || !ok {
 		ack.Reason = contract.ReasonUnknown
