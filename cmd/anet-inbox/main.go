@@ -399,10 +399,8 @@ func installService(lay paths.Layout) error {
 		if err := paths.WriteFileAtomic(plist, []byte(body), 0o644); err != nil {
 			return err
 		}
-		domain := fmt.Sprintf("gui/%d", os.Getuid())
-		exec.Command("launchctl", "bootout", domain+"/"+launchLabel).Run()
-		if out, err := exec.Command("launchctl", "bootstrap", domain, plist).CombinedOutput(); err != nil {
-			return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
+		if err := restartAgent(plist); err != nil {
+			return err
 		}
 		fmt.Printf("Started at login and now: %s\n", plist)
 	case "linux":
@@ -421,6 +419,30 @@ func installService(lay paths.Layout) error {
 		return fmt.Errorf("--service is not supported on %s", runtime.GOOS)
 	}
 	return nil
+}
+
+// restartAgent loads the LaunchAgent at plist, replacing a running instance.
+// launchctl bootout returns before the old job is gone, and a bootstrap of
+// the same label fails (error 5) until it is: wait for it, then retry.
+func restartAgent(plist string) error {
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	target := domain + "/" + launchLabel
+	loaded := func() bool { return exec.Command("launchctl", "print", target).Run() == nil }
+	if loaded() {
+		exec.Command("launchctl", "bootout", target).Run()
+		for i := 0; i < 100 && loaded(); i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	var out []byte
+	var err error
+	for i := 0; i < 5; i++ {
+		if out, err = exec.Command("launchctl", "bootstrap", domain, plist).CombinedOutput(); err == nil {
+			return nil
+		}
+		time.Sleep(time.Second)
+	}
+	return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
 }
 
 // removeService stops and removes what installService wrote.
