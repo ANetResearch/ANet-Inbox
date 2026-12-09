@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -223,5 +224,29 @@ func TestPlain(t *testing.T) {
 	want := "I added the line x to notes.txt: Notes Summary · one · two"
 	if got := contract.Plain(in); got != want {
 		t.Fatalf("Plain = %q, want %q", got, want)
+	}
+}
+
+func TestSendDueWaves(t *testing.T) {
+	c := newCore(t)
+	addCard(t, c)
+	addDevice(t, c, regAID, contract.DeviceDesktop, "Mac", contract.FeatAsk)
+	addDevice(t, c, upAID, contract.DeviceCard, "Card 2", contract.FeatAsk)
+	if _, _, err := c.Notify(NoticeRequest{Text: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Notify(NoticeRequest{Text: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	// The test node is not running: every send fails and is retried later.
+	c.sendDue(context.Background())
+	due, _ := c.st.DueDeliveries(now()+3600, 50)
+	if len(due) != 6 {
+		t.Fatalf("%d deliveries, want 6", len(due))
+	}
+	for _, d := range due {
+		if d.Attempts != 1 {
+			t.Fatalf("delivery %d to %s: %d attempts, want 1", d.Seq, short(d.Device), d.Attempts)
+		}
 	}
 }

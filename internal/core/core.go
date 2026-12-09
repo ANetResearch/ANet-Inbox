@@ -990,38 +990,94 @@ func (c *Core) Run(ctx context.Context) {
 // or a call that failed for want of an answer.
 var backoff = []int64{5, 15, 60, 300, 900, 1800, 3600, 3600}
 
+// sendDue sends the deliveries that are due: to each device in order, to
+// different devices at once. Cards and phones come first and desktops second
+// (a desktop that receives a request wakes the cards on its network, which
+// must then find their copies at the hub); the second wave waits for the
+// first at most waveWait, so that an unreachable card does not hold it back.
 func (c *Core) sendDue(ctx context.Context) {
 	due, err := c.st.DueDeliveries(now(), 16)
 	if err != nil {
 		c.logf("outbox: %v", err)
 		return
 	}
+	if len(due) == 0 {
+		return
+	}
+	rank := map[string]int{}
+	if devs, err := c.st.Devices(); err == nil {
+		for _, d := range devs {
+			rank[d.AID] = fanoutRank(d.Kind)
+		}
+	}
+	var waves [3][][]store.Delivery // by rank: per device, in order
+	at := map[string]int{}
 	for _, d := range due {
-		if d.Kind == contract.KindAsk || d.Kind == contract.KindClose {
-			if a, ok, _ := c.st.Ask(d.Ref); ok && d.Kind == contract.KindAsk && a.State != "waiting" {
-				c.st.Retry(d.Seq, 0, "the ask was closed before delivery", true)
-				continue
-			}
+		r, ok := rank[d.Device]
+		if !ok {
+			r = 2 // an upstream Inbox
 		}
-		var args json.RawMessage = d.Body
-		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		task, err := c.node.Invoke(cctx, d.Device, contract.CapMessage, args, nil, fmt.Sprintf("inbox-%s-%d-%d", d.MsgID, d.Seq, d.Attempts))
-		cancel()
-		if err != nil {
-			var rpc *node.RPCError
-			final := errors.As(err, &rpc) && rpc.Permanent() || d.Attempts+1 >= len(backoff)
-			c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], err.Error(), final)
-			c.st.BumpAttempt(d.Seq)
-			c.logf("send %s to %s: %v", d.MsgID, short(d.Device), err)
-			if final {
-				c.settleUpstream(d, nil, err.Error())
-			}
-			continue
+		i, seen := at[d.Device]
+		if !seen {
+			i = len(waves[r])
+			at[d.Device] = i
+			waves[r] = append(waves[r], nil)
 		}
-		c.st.MarkSent(d.Seq, task.ID)
-		if task.Terminal() {
-			c.settle(d, task)
+		waves[r][i] = append(waves[r][i], d)
+	}
+	var all sync.WaitGroup
+	for _, wave := range waves {
+		var this sync.WaitGroup
+		for _, list := range wave {
+			this.Add(1)
+			all.Add(1)
+			go func(list []store.Delivery) {
+				defer all.Done()
+				defer this.Done()
+				for _, d := range list {
+					c.sendOne(ctx, d)
+				}
+			}(list)
 		}
+		done := make(chan struct{})
+		go func() { this.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(waveWait):
+		case <-ctx.Done():
+		}
+	}
+	all.Wait() // nothing is picked up twice by the next round
+}
+
+// waveWait bounds how long desktops wait for the cards' copies to be sent.
+const waveWait = 3 * time.Second
+
+func (c *Core) sendOne(ctx context.Context, d store.Delivery) {
+	if d.Kind == contract.KindAsk || d.Kind == contract.KindClose {
+		if a, ok, _ := c.st.Ask(d.Ref); ok && d.Kind == contract.KindAsk && a.State != "waiting" {
+			c.st.Retry(d.Seq, 0, "the ask was closed before delivery", true)
+			return
+		}
+	}
+	var args json.RawMessage = d.Body
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	task, err := c.node.Invoke(cctx, d.Device, contract.CapMessage, args, nil, fmt.Sprintf("inbox-%s-%d-%d", d.MsgID, d.Seq, d.Attempts))
+	cancel()
+	if err != nil {
+		var rpc *node.RPCError
+		final := errors.As(err, &rpc) && rpc.Permanent() || d.Attempts+1 >= len(backoff)
+		c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], err.Error(), final)
+		c.st.BumpAttempt(d.Seq)
+		c.logf("send %s to %s: %v", d.MsgID, short(d.Device), err)
+		if final {
+			c.settleUpstream(d, nil, err.Error())
+		}
+		return
+	}
+	c.st.MarkSent(d.Seq, task.ID)
+	if task.Terminal() {
+		c.settle(d, task)
 	}
 }
 

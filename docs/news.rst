@@ -14,7 +14,8 @@ First version.
 * Requests with risk levels, scopes, first-answer arbitration and expiry as
   denial.
 * Tasks from devices to agents, with progress and results.
-* A persistent delivery queue with retries.
+* A persistent delivery queue with retries; devices are served at the same
+  time, cards and phones before computers.
 * Claude Code hooks, an MCP server, a command line and a local HTTP API.
 * The scheduler: Claude Code, or another program, started for each task.
 * ``inbox.query/1`` for owner devices.

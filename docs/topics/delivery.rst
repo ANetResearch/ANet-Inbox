@@ -9,7 +9,12 @@ Sending
 =======
 
 The Inbox hands each entry to the anet node as a ``message.send/1`` call and
-records the node's task. The node delivers it through the hub when the
+records the node's task. Entries for one device are sent in order; entries
+for different devices are sent at the same time, in two groups. Cards and
+phones form the first group and computers the second, which starts when the
+first has been handed over or after at most 3 seconds. A computer that
+receives a request may wake the cards on its network at once, and the cards'
+copies must then already be waiting at the hub. The node delivers it through the hub when the
 device next connects; a card connects every few seconds while it waits for
 an answer and less often otherwise.
 
