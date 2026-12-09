@@ -29,7 +29,10 @@ The Inbox reads the node's task every two seconds until it ends:
   15 min, 30 min and then every hour.
 
 When a request is decided or expires, the entries of that request that were
-not yet sent are withdrawn.
+not yet sent are withdrawn. A close (the notice that a request was decided or
+expired) is retried for 10 minutes after the request's expiry at most: after
+that every device treats the request as expired by its own clock, and further
+attempts only add to the mailbox of a device that is not collecting it.
 
 Receipts
 ========

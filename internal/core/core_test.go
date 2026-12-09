@@ -250,3 +250,37 @@ func TestSendDueWaves(t *testing.T) {
 		}
 	}
 }
+
+func TestCloseAfterExpiryIsWithdrawn(t *testing.T) {
+	c := newCore(t)
+	addCard(t, c)
+	a, err := c.CreateAsk(AskRequest{Text: "old", TTL: 60})
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, _ := c.st.DueDeliveries(now()+3600, 50)
+	var close store.Delivery
+	for _, d := range due {
+		if d.Kind == contract.KindAsk {
+			c.st.MarkSent(d.Seq, "t-1")
+		}
+	}
+	c.closeAsk(a, contract.CloseCancelled, "", nil)
+	due, _ = c.st.DueDeliveries(now()+3600, 50)
+	for _, d := range due {
+		if d.Kind == contract.KindClose {
+			close = d
+		}
+	}
+	if close.Seq == 0 {
+		t.Fatal("no close queued for the device that holds the ask")
+	}
+	clock := store.Now
+	defer func() { store.Now = clock }()
+	store.Now = func() int64 { return a.Msg.Ask.Expires + closeGrace + 1 }
+	close.Attempts = 1
+	c.sendOne(context.Background(), close)
+	if ds, _ := c.st.DeliveriesFor(close.MsgID); len(ds) != 1 || ds[0].State != "failed" {
+		t.Fatalf("close after expiry: %+v, want one failed delivery", ds)
+	}
+}

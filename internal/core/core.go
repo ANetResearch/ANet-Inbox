@@ -1050,13 +1050,24 @@ func (c *Core) sendDue(ctx context.Context) {
 	all.Wait() // nothing is picked up twice by the next round
 }
 
+// closeGrace: a close is retried for this long after its request expired.
+const closeGrace = 600
+
 // waveWait bounds how long desktops wait for the cards' copies to be sent.
 const waveWait = 3 * time.Second
 
 func (c *Core) sendOne(ctx context.Context, d store.Delivery) {
 	if d.Kind == contract.KindAsk || d.Kind == contract.KindClose {
-		if a, ok, _ := c.st.Ask(d.Ref); ok && d.Kind == contract.KindAsk && a.State != "waiting" {
+		a, ok, _ := c.st.Ask(d.Ref)
+		if ok && d.Kind == contract.KindAsk && a.State != "waiting" {
 			c.st.Retry(d.Seq, 0, "the ask was closed before delivery", true)
+			return
+		}
+		// A device treats a request as closed once it has expired; a close
+		// that has not got through by then is only load on a device that is
+		// not collecting its messages.
+		if ok && d.Kind == contract.KindClose && d.Attempts > 0 && a.Msg.Ask != nil && now() > a.Msg.Ask.Expires+closeGrace {
+			c.st.Retry(d.Seq, 0, "the ask has expired on every device", true)
 			return
 		}
 	}
