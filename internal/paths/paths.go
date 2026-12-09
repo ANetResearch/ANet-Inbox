@@ -64,6 +64,23 @@ type Config struct {
 	Thread      string `json:"thread,omitempty"`    // default thread
 	AskTTL      int    `json:"ask_ttl_s,omitempty"` // default life of an interactive ask
 	HeadlessTTL int    `json:"headless_ttl_s,omitempty"`
+
+	Scheduler *Scheduler `json:"scheduler,omitempty"` // runs an agent for each task; off when absent
+}
+
+// Scheduler runs an agent, without a terminal, for each task that the
+// owner's devices submit (section "Scheduler" of the documentation).
+type Scheduler struct {
+	Enabled bool     `json:"enabled"`
+	Agent   string   `json:"agent,omitempty"`   // "claude" (default): Claude Code; "command": Command, with the task text on its standard input
+	Name    string   `json:"name,omitempty"`    // the agent's name shown to devices; default "Claude Code"
+	Path    string   `json:"path,omitempty"`    // the claude executable; default: found on PATH
+	Model   string   `json:"model,omitempty"`   // claude --model
+	Args    []string `json:"args,omitempty"`    // further claude arguments, for example --allowedTools
+	Command []string `json:"command,omitempty"` // for agent "command": the program and its arguments
+	Dir     string   `json:"dir"`               // working directory of every run (required)
+	Thread  string   `json:"thread,omitempty"`  // the thread whose tasks it takes; empty: every thread
+	Minutes int      `json:"minutes,omitempty"` // time limit of one run; default 30
 }
 
 // LoadConfig reads the Inbox's settings, with defaults filled in.
@@ -96,6 +113,17 @@ func (l Layout) LoadConfig() (Config, error) {
 	}
 	if c.HeadlessTTL <= 0 {
 		c.HeadlessTTL = 1800
+	}
+	if s := c.Scheduler; s != nil {
+		if s.Agent == "" {
+			s.Agent = "claude"
+		}
+		if s.Name == "" {
+			s.Name = "Claude Code"
+		}
+		if s.Minutes <= 0 {
+			s.Minutes = 30
+		}
 	}
 	return c, nil
 }

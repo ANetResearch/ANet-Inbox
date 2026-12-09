@@ -35,12 +35,14 @@ type Core struct {
 	Writer   bool // the Inbox is the writer of the node's service declarations
 	nodeName string
 
-	mu      sync.Mutex
-	askWait map[string]chan struct{}
-	taskSig chan struct{}
-	msgSig  chan struct{}
-	kick    chan struct{}
-	urgent  map[string][]int64 // thread → times of urgent notices
+	mu       sync.Mutex
+	panelSeq int64         // bumped whenever the panel changes
+	panelSig chan struct{} // closed and replaced at each bump
+	askWait  map[string]chan struct{}
+	taskSig  chan struct{}
+	msgSig   chan struct{}
+	kick     chan struct{}
+	urgent   map[string][]int64 // thread → times of urgent notices
 }
 
 // New returns an Inbox. Self is the AID of the node it serves.
@@ -48,7 +50,7 @@ func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, s
 	return &Core{
 		st: st, node: nc, lay: lay, cfg: cfg, self: self, logf: logf,
 		askWait: map[string]chan struct{}{}, taskSig: make(chan struct{}), msgSig: make(chan struct{}),
-		kick: make(chan struct{}, 1), urgent: map[string][]int64{},
+		kick: make(chan struct{}, 1), urgent: map[string][]int64{}, panelSig: make(chan struct{}),
 	}
 }
 
@@ -56,6 +58,9 @@ func (c *Core) Self() string         { return c.self }
 func (c *Core) Config() paths.Config { return c.cfg }
 func (c *Core) Store() *store.Store  { return c.st }
 func (c *Core) Layout() paths.Layout { return c.lay }
+
+// T picks the text in the Inbox's language.
+func (c *Core) T(en, zh string) string { return c.t(en, zh) }
 
 func (c *Core) t(en, zh string) string {
 	if c.cfg.Lang == "zh" {
@@ -190,6 +195,17 @@ func (c *Core) AddDevice(d contract.PairDevice, via string) (store.Device, error
 	return dev, nil
 }
 
+func fanoutRank(kind string) int {
+	switch kind {
+	case contract.DeviceCard:
+		return 0
+	case contract.DevicePhone:
+		return 1
+	default:
+		return 2
+	}
+}
+
 // RemoveDevice takes a device out of the group, and off the allow list when
 // the Inbox put it there.
 func (c *Core) RemoveDevice(aid string) error {
@@ -226,6 +242,10 @@ func (c *Core) fanout(m contract.Message, onlyTo map[string]bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// The queue sends in order. Cards and phones fetch from the hub; a
+	// desktop that receives the message may wake them on the local network
+	// at once, so their copies go first and are waiting when they look.
+	slices.SortStableFunc(devs, func(a, b store.Device) int { return fanoutRank(a.Kind) - fanoutRank(b.Kind) })
 	n := 0
 	for _, d := range devs {
 		if (onlyTo != nil && !onlyTo[d.AID]) || d.Kind == contract.DeviceRegistrar {
@@ -254,6 +274,9 @@ func (c *Core) fanout(m contract.Message, onlyTo map[string]bool) (int, error) {
 			if !d.Has(contract.FeatStatus) {
 				continue
 			}
+		}
+		if d.Kind == contract.DeviceCard && (out.Kind == contract.KindResult || out.Kind == contract.KindNotice) {
+			out.Text = contract.Plain(out.Text)
 		}
 		fitted := contract.Fit(out, lim)
 		if fitted.Kind == contract.KindResult && fitted.Text != out.Text {
@@ -625,6 +648,9 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 	if !contract.KnownKind(m.Kind) {
 		m.Kind = contract.KindText
 	}
+	if u, ok, _ := c.st.Upstream(caller); ok {
+		return c.fromUpstream(u, m)
+	}
 	d, owner, err := c.st.Device(caller)
 	if err != nil {
 		return contract.Ack{}, err
@@ -660,7 +686,28 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 			break
 		}
 		ack.Task = c.newTask(caller, m, files)
+	case contract.KindRead:
+		// Read marks go to the owner's other devices that keep them.
+		only := map[string]bool{}
+		if devs, err := c.st.Devices(); err == nil {
+			for _, o := range devs {
+				if o.AID != caller && o.Has(contract.FeatRead) {
+					only[o.AID] = true
+				}
+			}
+		}
+		if len(only) > 0 {
+			c.fanout(m, only)
+		}
 	case contract.KindText, contract.KindVoice, contract.KindQuick:
+		if m.Kind == contract.KindVoice && strings.TrimSpace(m.Text) == "" {
+			// Devices send voice to an Inbox as its transcript; without one
+			// there is nothing an agent can act on.
+			ack.Task, ack.Reason = "refused", contract.ReasonNoTranscript
+			c.tell(caller, m.Thread, c.t("This voice message could not be understood: it has no transcript. Record it again where the card reaches ANet Local, or send text.",
+				"未能识别这条语音（没有转写）。请在卡片能连接 ANet Local 的网络中重新录音，或改发文字。"))
+			break
+		}
 		if t, ok, _ := c.st.OpenTask(m.Thread); ok && t.State == "claimed" {
 			c.st.AddTaskInput(t.ID, m.ID, m.Text)
 			ack.Task = "input"
@@ -698,6 +745,17 @@ func (c *Core) newTask(caller string, m contract.Message, files []IncomingFile) 
 		c.signalTasks()
 	}
 	return "accepted"
+}
+
+// tell sends a notice to one device.
+func (c *Core) tell(aid, thread, text string) {
+	pri := contract.PriNormal
+	m := contract.Message{ID: contract.NewID("n-"), Kind: contract.KindNotice, At: now(), Thread: thread, Agent: c.agent(""), Pri: &pri, Text: text}
+	if contract.Validate(&m) != nil {
+		return
+	}
+	c.st.PutMessage("", "out", m)
+	c.fanout(m, map[string]bool{aid: true})
 }
 
 // safeName turns a message id (already limited to [A-Za-z0-9._:-]) into a
@@ -759,6 +817,33 @@ func (c *Core) NextTask(ctx context.Context, thread string, wait time.Duration) 
 			return t, false, nil
 		}
 	}
+}
+
+// Started tells the owner's devices that an agent took a task. Devices that
+// show progress had a status from NextTask; the others get a quiet notice
+// (kept, without an alert), so that a card shows the task was taken.
+func (c *Core) Started(t store.Task, agent string) {
+	devs, err := c.st.Devices()
+	if err != nil {
+		return
+	}
+	only := map[string]bool{}
+	for _, d := range devs {
+		if !d.Has(contract.FeatStatus) && d.Kind != contract.DeviceRegistrar {
+			only[d.AID] = true
+		}
+	}
+	if len(only) == 0 {
+		return
+	}
+	pri := contract.PriSilent
+	m := contract.Message{ID: contract.NewID("n-"), Kind: contract.KindNotice, At: now(), Thread: t.Thread, Agent: c.agent(agent),
+		Pri: &pri, Text: c.t("Started: ", "已开始：") + t.Text}
+	if contract.Validate(&m) != nil {
+		return
+	}
+	c.st.PutMessage("", "out", m)
+	c.fanout(m, only)
 }
 
 // TaskInput returns follow-up messages the owner sent to a running task.
@@ -928,6 +1013,9 @@ func (c *Core) sendDue(ctx context.Context) {
 			c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], err.Error(), final)
 			c.st.BumpAttempt(d.Seq)
 			c.logf("send %s to %s: %v", d.MsgID, short(d.Device), err)
+			if final {
+				c.settleUpstream(d, nil, err.Error())
+			}
 			continue
 		}
 		c.st.MarkSent(d.Seq, task.ID)
@@ -966,6 +1054,7 @@ func (c *Core) settle(d store.Delivery, task node.Task) {
 	if task.State == "completed" {
 		c.st.MarkDone(d.Seq, string(task.Observed))
 		c.st.TouchDevice(d.Device)
+		c.settleUpstream(d, task.Observed, "")
 		return
 	}
 	reason := task.Reason
@@ -984,6 +1073,9 @@ func (c *Core) settle(d store.Delivery, task node.Task) {
 		}
 	}
 	c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], reason, final)
+	if final {
+		c.settleUpstream(d, nil, reason)
+	}
 	c.logf("delivery of %s to %s ended %s (%s)%s", d.MsgID, short(d.Device), task.State, reason, map[bool]string{true: "; given up", false: "; will retry"}[final])
 }
 

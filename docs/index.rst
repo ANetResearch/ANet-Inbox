@@ -51,6 +51,7 @@ Basic concepts
    topics/requests
    topics/tasks
    topics/delivery
+   topics/members
 
 :doc:`topics/contract`
     Contract 1.0: the capability calls and message kinds that every device
@@ -68,6 +69,9 @@ Basic concepts
 :doc:`topics/delivery`
     The delivery queue, retries and receipts.
 
+:doc:`topics/members`
+    Several computers: a desktop that belongs to another Inbox, and the panel.
+
 Agents
 ======
 
@@ -76,10 +80,14 @@ Agents
    :hidden:
 
    topics/claude-code
+   topics/scheduler
    topics/mcp
 
 :doc:`topics/claude-code`
     Approving Claude Code permission requests from a device.
+
+:doc:`topics/scheduler`
+    Starting Claude Code, or another program, for each task from a device.
 
 :doc:`topics/mcp`
     The MCP server for any MCP client.

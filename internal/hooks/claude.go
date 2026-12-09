@@ -44,12 +44,21 @@ type Input struct {
 	Prompt               string          `json:"prompt"`
 }
 
-// Env controls the hooks: ANET_INBOX_HEADLESS=1 marks a run without a
+// Env controls the hooks (ANET_INBOX_TASK: see taskID): ANET_INBOX_HEADLESS=1 marks a run without a
 // person at the terminal (an expired ask is then a denial, not a fall back
 // to the terminal prompt); ANET_INBOX_THREAD and ANET_INBOX_AGENT name the
 // thread and the agent; ANET_INBOX_LONG_TURN_S sets the threshold for the
 // finished notice (default 120 s).
 func headless() bool { return os.Getenv("ANET_INBOX_HEADLESS") == "1" }
+
+// taskID is the task a scheduled run works on (ANET_INBOX_TASK, set by the
+// scheduler), so that its requests belong to the task.
+func taskID() string {
+	if t := os.Getenv("ANET_INBOX_TASK"); contract.ValidToken(t, contract.MaxIDLen) {
+		return t
+	}
+	return ""
+}
 
 func thread(in Input) string {
 	if t := os.Getenv("ANET_INBOX_THREAD"); t != "" {
@@ -117,7 +126,7 @@ func permission(cl *localapi.Client, in Input, stdout, stderr io.Writer) int {
 		detail = contract.Clip("cwd="+in.Cwd+"\n"+detail, contract.MaxDetailByte)
 	}
 	req := core.AskRequest{Text: r.Summary, Thread: thread(in), Agent: agentName(), Risk: r.Risk, Category: r.Category,
-		Reason: r.Reason, Detail: detail, Source: "hook:claude", Headless: headless()}
+		Reason: r.Reason, Detail: detail, Source: "hook:claude", Headless: headless(), TaskID: taskID()}
 	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 	defer cancel()
 	var res localapi.AskResult

@@ -9,7 +9,7 @@ or ``ANET_HOME`` (default ``~/.anet``).
 Setup
 =====
 
-``anet-inbox install [--anet PATH] [--name NAME] [--lang en|zh] [--yes]``
+``anet-inbox install [--anet PATH] [--name NAME] [--lang en|zh] [--service] [--yes]``
     Declares the Inbox's capabilities on the node and restarts it once. See
     :doc:`../intro/install`.
 

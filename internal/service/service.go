@@ -1,5 +1,5 @@
 // Package service is the Inbox's backend for the anet daemon's service
-// module: the daemon calls message.send/1 and inbox.pair/1 here, over a Unix
+// module: the daemon calls message.send/1, inbox.pair/1 and inbox.query/1 here, over a Unix
 // socket, with a bearer token that only the daemon holds and the caller's
 // AID that the daemon verified (X-ANet-Caller).
 package service
@@ -20,6 +20,7 @@ import (
 const (
 	RouteMessage = "/v1/cap/message.send/1"
 	RoutePair    = "/v1/cap/inbox.pair/1"
+	RouteQuery   = "/v1/cap/inbox.query/1"
 )
 
 const maxBody = 4 << 20 // a call with a voice file (base64) stays well below this
@@ -70,6 +71,28 @@ func Handler(c *core.Core, token func() string) http.Handler {
 			return
 		}
 		answer(w, reply)
+	})
+	mux.HandleFunc("POST "+RouteQuery, func(w http.ResponseWriter, r *http.Request) {
+		if !authorized(r, token()) {
+			refuse(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		args, _, err := readCall(r)
+		if err != nil {
+			refuse(w, http.StatusBadRequest, "bad_args")
+			return
+		}
+		var q core.QueryArgs
+		if err := json.Unmarshal(args, &q); err != nil {
+			refuse(w, http.StatusBadRequest, "bad_args")
+			return
+		}
+		out, err := c.Query(r.Header.Get("X-ANet-Caller"), q)
+		if err != nil {
+			refuse(w, http.StatusForbidden, code(err))
+			return
+		}
+		answer(w, out)
 	})
 	return mux
 }

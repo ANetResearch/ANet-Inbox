@@ -202,6 +202,87 @@ func Handler(c *core.Core) http.Handler {
 		}
 		reply(w, map[string]any{"text": p.String(), "code": p.Code, "expires": p.Exp, "aid": p.AID})
 	})
+
+	// The panel (ANet Local's menu bar, ANet One): this Inbox's requests and
+	// those of the Inboxes this machine belongs to. ?since=<seq>&wait=<s>
+	// waits until the panel changes.
+	mux.HandleFunc("GET /v1/panel", func(w http.ResponseWriter, r *http.Request) {
+		since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		p, err := c.WaitPanel(r.Context(), since, min(waitParam(r), 60*time.Second))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, p)
+	})
+
+	mux.HandleFunc("POST /v1/panel/answer", func(w http.ResponseWriter, r *http.Request) {
+		var a core.PanelAnswer
+		if !decode(w, r, &a) {
+			return
+		}
+		ack, err := c.AnswerFromPanel(a)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, ack)
+	})
+
+	mux.HandleFunc("POST /v1/panel/send", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Inbox string `json:"inbox"`
+			Text  string `json:"text"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		id, err := c.SendFromPanel(req.Inbox, req.Text)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id})
+	})
+
+	// Inboxes whose device group this machine belongs to.
+	mux.HandleFunc("GET /v1/upstreams", func(w http.ResponseWriter, r *http.Request) {
+		us, err := c.Upstreams()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"inboxes": us})
+	})
+
+	mux.HandleFunc("POST /v1/upstreams", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AID  string `json:"aid"`
+			Name string `json:"name"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if err := c.AddUpstream(req.AID, req.Name); err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /v1/upstreams/remove", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			AID string `json:"aid"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if err := c.RemoveUpstream(req.AID); err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"ok": true})
+	})
 	return mux
 }
 

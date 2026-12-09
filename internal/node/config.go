@@ -99,14 +99,11 @@ func (c *Client) Declare(offers []Offer, socket, tokenFile string) (bool, error)
 			caps = append(caps, e)
 		}
 	}
-	for _, o := range offers {
-		if others[o.ID] {
-			return false, fmt.Errorf("another service on this node already provides %s", o.ID)
+	for _, e := range Entries(offers, socket, tokenFile) {
+		if others[e["id"].(string)] {
+			return false, fmt.Errorf("another service on this node already provides %s", e["id"])
 		}
-		caps = append(caps, map[string]any{
-			"id": o.ID, "url": prefix + o.Route, "description": o.Description,
-			"token_file": tokenFile, "timeout_ms": json.Number("30000"),
-		})
+		caps = append(caps, e)
 	}
 	before := canonical(cfg)
 	service["capabilities"] = caps
@@ -116,6 +113,18 @@ func (c *Client) Declare(offers []Offer, socket, tokenFile string) (bool, error)
 		return false, nil
 	}
 	return true, c.writeConfig(cfg, map[string]bool{"modules": true})
+}
+
+// Entries are the modules.service.capabilities entries of the offers.
+func Entries(offers []Offer, socket, tokenFile string) []map[string]any {
+	var out []map[string]any
+	for _, o := range offers {
+		out = append(out, map[string]any{
+			"id": o.ID, "url": "unix://" + socket + ":" + o.Route, "description": o.Description,
+			"token_file": tokenFile, "timeout_ms": json.Number("30000"),
+		})
+	}
+	return out
 }
 
 // Undeclare removes the Inbox's capabilities from modules.service.

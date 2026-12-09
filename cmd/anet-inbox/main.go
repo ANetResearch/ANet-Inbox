@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/internal/mcp"
 	"github.com/ANetResearch/ANet-Inbox/internal/node"
 	"github.com/ANetResearch/ANet-Inbox/internal/paths"
+	"github.com/ANetResearch/ANet-Inbox/internal/scheduler"
 	"github.com/ANetResearch/ANet-Inbox/internal/service"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
@@ -185,6 +187,13 @@ func serve(lay paths.Layout) error {
 	srv := &http.Server{Handler: localapi.Handler(c)}
 	go srv.Serve(localLn)
 	logf("anet-inbox %s serving node %s (anet %s); devices: %d", version, ns.AID, ns.Version, len(c.Status().Devices))
+	if sc := cfg.Scheduler; sc != nil && sc.Enabled {
+		if sch, err := scheduler.New(c, *sc, logf); err != nil {
+			logf("%v; tasks wait for an agent to take them", err)
+		} else {
+			go sch.Run(cx)
+		}
+	}
 	c.Run(cx)
 	logf("stopping")
 	svcLn.Close()
@@ -234,6 +243,7 @@ func offers() []node.Offer {
 	return []node.Offer{
 		{ID: contract.CapMessage, Route: service.RouteMessage, Description: "ANet Inbox: messages, requests and answers between the owner's devices and the agents on this machine."},
 		{ID: contract.CapPair, Route: service.RoutePair, Description: "ANet Inbox: join the owner's device group with a one-time pairing code."},
+		{ID: contract.CapQuery, Route: service.RouteQuery, Description: "ANet Inbox: agents, pending requests and messages, for the owner's devices."},
 	}
 }
 
@@ -256,6 +266,7 @@ func install(lay paths.Layout, args []string) error {
 	name := fs.String("name", "", "the name devices show for this Inbox (default: host name)")
 	lang := fs.String("lang", "", "language of the texts the Inbox writes: en or zh")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
+	svc := fs.Bool("service", runtime.GOOS == "darwin", "start `anet-inbox serve` at login (a LaunchAgent on macOS, a systemd user unit on Linux)")
 	fs.Parse(args)
 	if err := lay.Ensure(); err != nil {
 		return err
@@ -273,19 +284,31 @@ func install(lay paths.Layout, args []string) error {
 	if err := lay.SaveConfig(cfg); err != nil {
 		return err
 	}
+	if _, err := ensureToken(lay); err != nil {
+		return err
+	}
 	if w := node.ForeignWriter(); w != "" {
-		return fmt.Errorf("%s manages this node's service declarations; install through it (it reads %s)", w, filepath.Join(lay.Root, "service.d"))
+		// One writer per node: the Inbox hands its declarations to w, which
+		// merges them into config.json and restarts the node.
+		p, err := writeDropIn(lay)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s writes this node's configuration. The Inbox's declarations are in %s;\n%s merges them within a few seconds.\n", w, p, w)
+		if *svc {
+			if err := installService(lay); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	nc := node.New(cfg.AnetDataDir)
 	ns, err := nc.Status()
 	if err != nil {
 		return fmt.Errorf("the anet node in %s is not running (start it with: anet up): %w", cfg.AnetDataDir, err)
 	}
-	if _, err := ensureToken(lay); err != nil {
-		return err
-	}
 	fmt.Printf("Node %s (anet %s), data directory %s\n", ns.AID, ns.Version, cfg.AnetDataDir)
-	fmt.Printf("The Inbox will declare %s and %s in the node's config.json (other sections are kept byte for byte,\n", contract.CapMessage, contract.CapPair)
+	fmt.Printf("The Inbox will declare %s, %s and %s in the node's config.json (other sections are kept byte for byte,\n", contract.CapMessage, contract.CapPair, contract.CapQuery)
 	fmt.Printf("with a backup), restart the node once, and offer %s to the peers on the node's allow list.\n", contract.CapMessage)
 	if !confirm(*yes, "Proceed?") {
 		return errors.New("not installed")
@@ -303,8 +326,115 @@ func install(lay paths.Layout, args []string) error {
 	if err := nc.Publish([]map[string]any{messagePublic()}, nil); err != nil {
 		return fmt.Errorf("offer %s: %w", contract.CapMessage, err)
 	}
-	fmt.Println("Installed. Keep `anet-inbox serve` running (for example as a systemd user service), then pair a device: anet-inbox pair")
+	if *svc {
+		if err := installService(lay); err != nil {
+			return err
+		}
+		fmt.Println("Installed. Pair a device: anet-inbox pair")
+		return nil
+	}
+	fmt.Println("Installed. Keep `anet-inbox serve` running (install --service starts it at login), then pair a device: anet-inbox pair")
 	return nil
+}
+
+// writeDropIn writes the Inbox's declarations for the node's configuration
+// writer (ANet Local on a Mac): service.d/inbox.json.
+func writeDropIn(lay paths.Layout) (string, error) {
+	dir := filepath.Join(lay.Root, "service.d")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	os.Chmod(dir, 0o700)
+	doc := map[string]any{
+		"version": 1, "product": "ANet Inbox",
+		"capabilities": node.Entries(offers(), lay.ServiceSocket(), lay.ServiceToken()),
+		"public":       []map[string]any{messagePublic()},
+	}
+	b, _ := json.MarshalIndent(doc, "", "  ")
+	p := filepath.Join(dir, "inbox.json")
+	return p, paths.WriteFileAtomic(p, append(b, '\n'), 0o600)
+}
+
+const launchLabel = "org.agentnetwork.anet-inbox"
+
+// installService starts `anet-inbox serve` at login and now: a LaunchAgent
+// on macOS; on Linux a systemd user unit, which the user enables.
+func installService(lay paths.Layout) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	exe, _ = filepath.EvalSymlinks(exe)
+	home, _ := os.UserHomeDir()
+	// The scheduler finds claude, and the hooks find the Inbox, on this path.
+	pathEnv := strings.Join([]string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":")
+	switch runtime.GOOS {
+	case "darwin":
+		plist := filepath.Join(home, "Library", "LaunchAgents", launchLabel+".plist")
+		esc := func(s string) string {
+			return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
+		}
+		body := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>` + launchLabel + `</string>
+  <key>ProgramArguments</key><array><string>` + esc(exe) + `</string><string>serve</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>ANET_INBOX_DIR</key><string>` + esc(lay.Root) + `</string>
+    <key>PATH</key><string>` + esc(pathEnv) + `</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>` + esc(lay.Log()) + `</string>
+  <key>StandardErrorPath</key><string>` + esc(lay.Log()) + `</string>
+</dict>
+</plist>
+`
+		if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+			return err
+		}
+		if err := paths.WriteFileAtomic(plist, []byte(body), 0o644); err != nil {
+			return err
+		}
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
+		exec.Command("launchctl", "bootout", domain+"/"+launchLabel).Run()
+		if out, err := exec.Command("launchctl", "bootstrap", domain, plist).CombinedOutput(); err != nil {
+			return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		fmt.Printf("Started at login and now: %s\n", plist)
+	case "linux":
+		unit := filepath.Join(home, ".config", "systemd", "user", "anet-inbox.service")
+		body := "[Unit]\nDescription=ANet Inbox\nAfter=network-online.target\n\n[Service]\nEnvironment=ANET_INBOX_DIR=" + lay.Root +
+			"\nEnvironment=PATH=" + pathEnv + "\nExecStart=" + exe + " serve\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+		if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
+			return err
+		}
+		if err := paths.WriteFileAtomic(unit, []byte(body), 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("Wrote %s. Enable it with:\n  systemctl --user daemon-reload && systemctl --user enable --now anet-inbox\n", unit)
+		fmt.Println("On a server without a login session, also run once: loginctl enable-linger $USER")
+	default:
+		return fmt.Errorf("--service is not supported on %s", runtime.GOOS)
+	}
+	return nil
+}
+
+// removeService stops and removes what installService wrote.
+func removeService() {
+	home, _ := os.UserHomeDir()
+	switch runtime.GOOS {
+	case "darwin":
+		exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), launchLabel)).Run()
+		os.Remove(filepath.Join(home, "Library", "LaunchAgents", launchLabel+".plist"))
+	case "linux":
+		if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "anet-inbox.service")); err == nil {
+			fmt.Println("Disable the unit with: systemctl --user disable --now anet-inbox")
+		}
+	}
 }
 
 func uninstall(lay paths.Layout, args []string) error {
@@ -319,8 +449,14 @@ func uninstall(lay paths.Layout, args []string) error {
 	if !confirm(*yes, "Withdraw the Inbox's capabilities from the node and restart it?") {
 		return errors.New("not changed")
 	}
+	removeService()
+	if w := node.ForeignWriter(); w != "" {
+		os.Remove(filepath.Join(lay.Root, "service.d", "inbox.json"))
+		fmt.Printf("%s withdraws the Inbox's declarations within a few seconds.\n", w)
+		return nil
+	}
 	nc := node.New(cfg.AnetDataDir)
-	if err := nc.Publish(nil, []string{contract.CapMessage, contract.CapPair}); err != nil {
+	if err := nc.Publish(nil, []string{contract.CapMessage, contract.CapPair, contract.CapQuery}); err != nil {
 		fmt.Fprintln(os.Stderr, "withdraw the public entries:", err)
 	}
 	changed, err := nc.Undeclare(lay.ServiceSocket())

@@ -16,3 +16,12 @@ First version.
 * Tasks from devices to agents, with progress and results.
 * A persistent delivery queue with retries.
 * Claude Code hooks, an MCP server, a command line and a local HTTP API.
+* The scheduler: Claude Code, or another program, started for each task.
+* ``inbox.query/1`` for owner devices.
+* Several computers: a desktop that belongs to another Inbox, the panel and
+  its local API.
+* Read marks passed on to the owner's other devices; voice messages without a
+  transcript are refused with ``no_transcript``.
+* Plain-text results and notices for cards.
+* ``install --service`` (LaunchAgent, systemd user unit) and declarations
+  through ``service.d`` on a Mac with ANet Local.

@@ -213,6 +213,7 @@ const (
 	ReasonBadChoice       = "bad_choice"
 	ReasonUnknown         = "unknown_request"
 	ReasonNoAgent         = "no_agent"
+	ReasonNoTranscript    = "no_transcript" // a voice message without text: the Inbox cannot hand it to an agent"
 )
 
 // PairDevice is one device that joins the owner's device group.

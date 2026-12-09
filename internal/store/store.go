@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -53,6 +55,12 @@ CREATE TABLE IF NOT EXISTS pair (
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, ref TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS upstream (aid TEXT PRIMARY KEY, name TEXT NOT NULL, added INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS remote (
+  id TEXT NOT NULL, inbox TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
+  received INTEGER NOT NULL, updated INTEGER NOT NULL, verdict TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (id, inbox));
+CREATE INDEX IF NOT EXISTS remote_state ON remote(kind, state, received);
 `
 
 // Store is the database. All methods are safe for concurrent use; the
@@ -655,4 +663,264 @@ func b2i(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// ------------------------------------------------------------- queries
+
+// MessagesBefore returns up to limit messages of a thread (all threads when
+// empty) received before `before` (0: the newest), oldest first.
+func (s *Store) MessagesBefore(thread string, before int64, limit int) ([]Message, error) {
+	if before <= 0 {
+		before = 1 << 62
+	}
+	q := `SELECT peer, dir, received, body, ack FROM message WHERE received < ?`
+	args := []any{before}
+	if thread != "" {
+		q += ` AND thread = ?`
+		args = append(args, thread)
+	}
+	q += ` ORDER BY received DESC, rowid DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var body string
+		if err := rows.Scan(&m.Peer, &m.Dir, &m.Received, &body, &m.Ack); err != nil {
+			return nil, err
+		}
+		json.Unmarshal([]byte(body), &m.Msg)
+		out = append(out, m)
+	}
+	slices.Reverse(out)
+	return out, rows.Err()
+}
+
+// MessageByID returns the first stored message with an id (in either
+// direction, from any peer).
+func (s *Store) MessageByID(id string) (Message, bool, error) {
+	var m Message
+	var body string
+	err := s.db.QueryRow(`SELECT peer, dir, received, body, ack FROM message WHERE id=? ORDER BY received LIMIT 1`, id).
+		Scan(&m.Peer, &m.Dir, &m.Received, &body, &m.Ack)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, false, nil
+	}
+	if err != nil {
+		return m, false, err
+	}
+	json.Unmarshal([]byte(body), &m.Msg)
+	return m, true, nil
+}
+
+// ThreadInfo summarises one thread.
+type ThreadInfo struct {
+	Thread string `json:"thread"`
+	LastAt int64  `json:"last_at"`
+}
+
+// Threads returns the threads with messages, the most recent first.
+func (s *Store) Threads(limit int) ([]ThreadInfo, error) {
+	rows, err := s.db.Query(`SELECT thread, MAX(received) AS last FROM message GROUP BY thread ORDER BY last DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ThreadInfo
+	for rows.Next() {
+		var t ThreadInfo
+		if err := rows.Scan(&t.Thread, &t.LastAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// OpenTasks returns the tasks that have not ended, oldest first.
+func (s *Store) OpenTasks() ([]Task, error) {
+	rows, err := s.db.Query(`SELECT ` + taskCols + ` FROM task WHERE state IN ('open','claimed') ORDER BY created ASC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ------------------------------------------------------------- upstream Inboxes
+
+// Upstream is an Inbox whose device group this machine belongs to (as a
+// desktop): its asks, notices and results arrive here for the panel.
+type Upstream struct {
+	AID   string `json:"aid"`
+	Name  string `json:"name"`
+	Added int64  `json:"added"`
+}
+
+func (s *Store) PutUpstream(u Upstream) error {
+	_, err := s.db.Exec(`INSERT INTO upstream (aid, name, added) VALUES (?,?,?) ON CONFLICT(aid) DO UPDATE SET name=excluded.name`, u.AID, u.Name, Now())
+	return err
+}
+
+func (s *Store) RemoveUpstream(aid string) error {
+	_, err := s.db.Exec(`DELETE FROM upstream WHERE aid=?`, aid)
+	return err
+}
+
+func (s *Store) Upstream(aid string) (Upstream, bool, error) {
+	var u Upstream
+	err := s.db.QueryRow(`SELECT aid, name, added FROM upstream WHERE aid=?`, aid).Scan(&u.AID, &u.Name, &u.Added)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, false, nil
+	}
+	return u, err == nil, err
+}
+
+func (s *Store) Upstreams() ([]Upstream, error) {
+	rows, err := s.db.Query(`SELECT aid, name, added FROM upstream ORDER BY added`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Upstream{}
+	for rows.Next() {
+		var u Upstream
+		if err := rows.Scan(&u.AID, &u.Name, &u.Added); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// Remote is a message from an upstream Inbox: an ask (state waiting,
+// answering, answered, closed) or a notice, result or status (state new).
+type Remote struct {
+	ID       string           `json:"id"`
+	Inbox    string           `json:"inbox"`
+	Kind     string           `json:"kind"`
+	Msg      contract.Message `json:"message"`
+	State    string           `json:"state"`
+	Received int64            `json:"received"`
+	Updated  int64            `json:"updated"`
+	Verdict  string           `json:"verdict,omitempty"` // JSON: the Inbox's acknowledgement of our answer, or the close
+}
+
+// PutRemote stores a message from an upstream; a repeated one is ignored.
+func (s *Store) PutRemote(inbox string, m contract.Message, state string) (bool, error) {
+	body, _ := json.Marshal(m)
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO remote (id, inbox, kind, body, state, received, updated) VALUES (?,?,?,?,?,?,?)`,
+		m.ID, inbox, m.Kind, string(body), state, Now(), Now())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+func (s *Store) SetRemote(inbox, id, state, verdict string) error {
+	_, err := s.db.Exec(`UPDATE remote SET state=?, verdict=?, updated=? WHERE id=? AND inbox=?`, state, verdict, Now(), id, inbox)
+	return err
+}
+
+const remoteCols = `id, inbox, kind, body, state, received, updated, verdict`
+
+func scanRemote(r scanner) (Remote, error) {
+	var x Remote
+	var body string
+	if err := r.Scan(&x.ID, &x.Inbox, &x.Kind, &body, &x.State, &x.Received, &x.Updated, &x.Verdict); err != nil {
+		return x, err
+	}
+	json.Unmarshal([]byte(body), &x.Msg)
+	return x, nil
+}
+
+func (s *Store) Remote(inbox, id string) (Remote, bool, error) {
+	x, err := scanRemote(s.db.QueryRow(`SELECT `+remoteCols+` FROM remote WHERE id=? AND inbox=?`, id, inbox))
+	if errors.Is(err, sql.ErrNoRows) {
+		return x, false, nil
+	}
+	return x, err == nil, err
+}
+
+// Remotes returns messages from upstreams: asks in the given states, or
+// (kind "") the other kinds, newest first.
+func (s *Store) Remotes(ask bool, states []string, limit int) ([]Remote, error) {
+	q := `SELECT ` + remoteCols + ` FROM remote WHERE `
+	args := []any{}
+	if ask {
+		q += `kind='ask'`
+		if len(states) > 0 {
+			q += ` AND state IN (?` + strings.Repeat(",?", len(states)-1) + `)`
+			for _, st := range states {
+				args = append(args, st)
+			}
+		}
+	} else {
+		q += `kind<>'ask' AND kind<>'close'`
+	}
+	q += ` ORDER BY received DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Remote
+	for rows.Next() {
+		x, err := scanRemote(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// RecentOut returns this Inbox's latest outgoing messages of some kinds,
+// newest first.
+func (s *Store) RecentOut(kinds []string, limit int) ([]Message, error) {
+	q := `SELECT peer, dir, received, body, ack FROM message WHERE dir='out' AND kind IN (?` + strings.Repeat(",?", len(kinds)-1) + `) ORDER BY received DESC LIMIT ?`
+	args := []any{}
+	for _, k := range kinds {
+		args = append(args, k)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var body string
+		if err := rows.Scan(&m.Peer, &m.Dir, &m.Received, &body, &m.Ack); err != nil {
+			return nil, err
+		}
+		json.Unmarshal([]byte(body), &m.Msg)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceRemote stores a message from an upstream in place of an earlier
+// one with the same id (a task's latest status).
+func (s *Store) ReplaceRemote(inbox string, m contract.Message) error {
+	body, _ := json.Marshal(m)
+	_, err := s.db.Exec(`INSERT INTO remote (id, inbox, kind, body, state, received, updated) VALUES (?,?,?,?,'new',?,?)
+		ON CONFLICT(id, inbox) DO UPDATE SET body=excluded.body, received=excluded.received, updated=excluded.updated`, m.ID, inbox, m.Kind, string(body), Now(), Now())
+	return err
 }

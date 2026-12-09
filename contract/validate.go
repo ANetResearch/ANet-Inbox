@@ -3,6 +3,7 @@ package contract
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -195,4 +196,18 @@ func ScopesOf(a *Ask) []string {
 		return []string{ScopeOnce}
 	}
 	return a.Scopes
+}
+
+// ValidAID reports whether s looks like an ANet AID: a CIDv1 in base32
+// ("bafy…", 59 characters of [a-z2-7]).
+func ValidAID(s string) bool {
+	if len(s) != 59 || !strings.HasPrefix(s, "bafy") {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '2' && r <= '7') {
+			return false
+		}
+	}
+	return true
 }

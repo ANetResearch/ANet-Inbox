@@ -9,11 +9,17 @@ URLs.
 ``config.json``
     ``name`` (shown to devices), ``lang`` (``en`` or ``zh``, the language of
     texts the Inbox writes), ``anet_data_dir``, ``agent``, ``thread``,
-    ``ask_ttl_s`` (default 300), ``headless_ttl_s`` (default 1800).
+    ``ask_ttl_s`` (default 300), ``headless_ttl_s`` (default 1800),
+    ``scheduler`` (:doc:`../topics/scheduler`).
 
 ``inbox.db``
     The database (SQLite): devices, messages, requests, tasks, the delivery
-    queue, pairing windows and the audit log.
+    queue, pairing windows, upstreams and their messages, and the audit log.
+
+``service.d/inbox.json``
+    The Inbox's capability declarations for a program that writes the node's
+    configuration on its behalf (ANet Local on a Mac). Written by
+    ``anet-inbox install``, removed by ``anet-inbox uninstall``.
 
 ``files/``
     Audio of voice instructions, ``<id>.ul``.
@@ -27,6 +33,17 @@ URLs.
 
 ``run/turns/``
     Start times of Claude Code turns, for the ``Stop`` hook.
+
+``run/scheduler-claude-settings.json``
+    The Claude Code settings the scheduler passes when the hook is not
+    installed elsewhere.
+
+``inbox.log``
+    The server's log when it runs as a LaunchAgent.
+
+Outside the Inbox directory, ``anet-inbox install --service`` writes
+``~/Library/LaunchAgents/org.agentnetwork.anet-inbox.plist`` on macOS and
+``~/.config/systemd/user/anet-inbox.service`` on Linux.
 
 In the anet node's data directory, ``anet-inbox install`` changes
 ``config.json`` and keeps ``config.json.anetinbox-backup`` and

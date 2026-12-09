@@ -45,6 +45,19 @@ answer.
      - The device group.
    * - ``POST /v1/pair``
      - Opens a pairing window: ``{"minutes": N}``.
+   * - ``GET /v1/panel?since=SEQ&wait=S``
+     - The panel (:doc:`../topics/members`): ``seq``, ``name``, ``asks``,
+       ``recent``, ``inboxes``. Returns when ``seq`` passes ``since``, or
+       after ``wait`` seconds (at most 60).
+   * - ``POST /v1/panel/answer``
+     - Answers a request of this Inbox (``inbox`` empty) or of an upstream:
+       ``{"id", "inbox", "choice", "hold"}``. Returns the acknowledgement.
+   * - ``POST /v1/panel/send``
+     - Sends an instruction: ``{"inbox", "text"}``.
+   * - ``GET /v1/upstreams``, ``POST /v1/upstreams``,
+       ``POST /v1/upstreams/remove``
+     - The Inboxes this Inbox belongs to as a desktop device:
+       ``{"aid", "name"}``.
 
 The outcome of a request has ``state`` (``waiting``, ``allowed``,
 ``denied``, ``chosen``, ``expired``, ``cancelled``), and for a decided

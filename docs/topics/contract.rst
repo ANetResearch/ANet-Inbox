@@ -22,8 +22,10 @@ Capabilities
     pairing window is open.
 
 ``inbox.query/1``
-    Reserved for owner devices that read agents, threads, messages and
-    pending requests from an Inbox. Not provided in 0.1.
+    Lets owner devices read the agents, pending requests and tasks, messages
+    and devices of an Inbox (:ref:`query`). Offered to the peers on the
+    node's allow list; the Inbox answers only devices of its group, and not
+    registrars.
 
 A request and its answer are two separate ``message.send/1`` calls. The anet
 daemon does not forward follow-up messages inside a task to the provider of a
@@ -116,7 +118,10 @@ Kinds
     to an Inbox as its transcript, without the audio: anet 0.3.9 accepts a
     capability's files only in the exact number its file rule sets, and the
     Inbox's ``message.send/1`` has no file rule so that calls without files
-    are accepted.
+    are accepted. A voice message without a transcript does not start a
+    task: the acknowledgement has ``task`` set to ``refused`` and ``reason``
+    to ``no_transcript``, and the sender receives a notice that asks for the
+    instruction in writing.
 
 ``quick``
     One of the device's quick replies.
@@ -185,7 +190,9 @@ Kinds
     receiving device).
 
 ``read``
-    Marks the messages of a thread as read up to ``upto``.
+    Marks the messages of a thread as read up to ``upto``. The Inbox passes
+    a read mark on to the owner's other devices that declared ``read``, so
+    that a message read on one device is shown as read on the others.
 
 Features
 ========
@@ -207,6 +214,40 @@ it did not declare:
 
 ``read``, ``context``, ``voice``
     Read marks, context requests (phones), voice attachments from the Inbox.
+
+Results and notices sent to cards are reduced to plain text: code fences,
+headings, emphasis and backquotes are removed, list items are joined with
+``·``, and lines are joined with spaces.
+
+.. _query:
+
+Queries
+=======
+
+The arguments of ``inbox.query/1`` are one JSON object with ``op``:
+
+``{"op": "agents"}``
+    One entry per thread with ``thread``, ``name``, ``state`` (``idle``,
+    ``working`` while a task is open, ``waiting`` while a request is open)
+    and ``last_at``.
+
+``{"op": "pending"}``
+    ``asks`` (open requests, highest risk first, then the earliest expiry)
+    and ``tasks`` (tasks that have not ended, oldest first).
+
+``{"op": "messages", "thread": T, "before": S, "limit": N}``
+    Messages, newest first, received before ``before`` (Unix seconds; 0 for
+    the newest), at most 50 and at most 256 KB.
+
+``{"op": "get", "id": ID}``
+    One message.
+
+``{"op": "devices"}``
+    The device group: ``aid``, ``kind``, ``name``, ``last_seen``.
+
+An unknown ``op`` is refused with ``bad_op``, an unknown message with
+``unknown_request``, and a caller outside the device group, or a registrar, with
+``not_owner``.
 
 .. _validation:
 

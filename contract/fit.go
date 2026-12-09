@@ -104,3 +104,26 @@ func Fit(m Message, l Limits) Message {
 	}
 	return out
 }
+
+// Plain turns an agent's Markdown into plain text for small screens: code
+// fences, emphasis marks, heading marks and backticks go; line breaks
+// become spaces where a line was wrapped, and lists keep a separator.
+func Plain(s string) string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "```") {
+			continue
+		}
+		t = strings.TrimLeft(t, "#")
+		t = strings.TrimSpace(t)
+		if strings.HasPrefix(t, "- ") || strings.HasPrefix(t, "* ") {
+			t = "· " + strings.TrimSpace(t[2:])
+		}
+		t = strings.NewReplacer("**", "", "__", "", "`", "").Replace(t)
+		if t != "" {
+			out = append(out, t)
+		}
+	}
+	return strings.Join(out, " ")
+}

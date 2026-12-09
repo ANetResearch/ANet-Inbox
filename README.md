@@ -20,6 +20,12 @@ agents need no shared network and no open ports.
 - **Device group.** Pairing with a one-time code that never travels; each
   device keeps its own identity.
 - **Claude Code.** Permission requests are approved or denied on a device.
+- **Scheduler.** Starts Claude Code, or another program, for each task that
+  a device sends, and reports its progress and result.
+- **Several computers.** A desktop can belong to another Inbox: its requests
+  appear in the desktop's panel, and the first answer from any device decides.
+- **Queries.** `inbox.query/1` lets owner devices read agents, pending
+  requests and messages.
 - **MCP server.** `notify`, `ask`, `next_task`, `finish_task` and more for any
   MCP client.
 
@@ -27,8 +33,7 @@ agents need no shared network and no open ports.
 
 ```sh
 go build -o anet-inbox ./cmd/anet-inbox
-./anet-inbox install            # declares the capabilities on the anet node
-./anet-inbox serve &            # keep it running (systemd, launchd)
+./anet-inbox install --service  # declares the capabilities; starts the server at login
 ./anet-inbox pair               # pairing text for a device
 ./anet-inbox notify "The release build finished."
 ./anet-inbox ask --risk 1 "Write 3 files in ~/project/src"
@@ -49,7 +54,8 @@ sphinx-build -b html docs docs/_build/html
 | Path | Contents |
 | --- | --- |
 | `contract/` | Contract 1.0: types, validation, fitting to device limits, pairing; test vectors and JSON Schema |
-| `internal/core` | Requests, arbitration, tasks, the delivery queue |
+| `internal/core` | Requests, arbitration, tasks, the delivery queue, queries, upstream Inboxes and the panel |
+| `internal/scheduler` | Agents started for tasks |
 | `internal/store` | The SQLite database |
 | `internal/node` | The anet daemon's control and A2A interfaces, configuration changes |
 | `internal/service` | The capability endpoints the daemon calls |
