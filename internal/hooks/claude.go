@@ -1,12 +1,19 @@
-// Package hooks adapts agent tools to the Inbox. For Claude Code:
+// Package hooks adapts agent tools to the Inbox. For Claude Code, three
+// profiles of hooks (see install.go):
 //
-//   - PermissionRequest: the request becomes an ask that the owner answers on
-//     a card, a phone or a desktop; the hook returns allow or deny. When the
-//     Inbox is not running or no device can answer, the hook gives no
-//     decision and Claude Code shows its own prompt.
-//   - UserPromptSubmit and Stop: a turn that ran longer than a threshold
-//     ends with a notice ("finished"), so a long job reports back.
-//   - Notification: Claude Code waiting for input becomes a notice.
+//   - decisions: permission requests, questions (AskUserQuestion), plan
+//     approvals (ExitPlanMode) and simple MCP elicitations become requests
+//     to the owner's devices; the hook returns the answer, or no decision
+//     so that Claude Code asks at the terminal.
+//   - progress: every turn of a session is a provisional task, shown on
+//     the devices when it runs long, asks, or reaches a milestone of the
+//     agent's own plan; it ends with the turn.
+//   - messages: the owner's messages to the session reach Claude at its
+//     next tool call or at the end of the turn, and wait for the next turn
+//     once the turn has ended.
+//
+// A hook never fails Claude Code: on any problem it gives no decision and
+// no output.
 package hooks
 
 import (
@@ -16,9 +23,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
@@ -26,33 +35,48 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/internal/localapi"
 	"github.com/ANetResearch/ANet-Inbox/internal/paths"
 	"github.com/ANetResearch/ANet-Inbox/internal/risk"
+	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
-// Input is the part of Claude Code's hook input the Inbox reads.
+// Source names the Inbox's Claude Code hooks as the source of tasks and
+// requests.
+const Source = "hook:claude"
+
+// Input is the part of Claude Code's hook input the Inbox reads (Claude
+// Code 2.1.339).
 type Input struct {
-	SessionID            string          `json:"session_id"`
-	Cwd                  string          `json:"cwd"`
-	Event                string          `json:"hook_event_name"`
-	PermissionMode       string          `json:"permission_mode"`
-	ToolName             string          `json:"tool_name"`
-	ToolInput            json.RawMessage `json:"tool_input"`
-	Message              string          `json:"message"`
-	Title                string          `json:"title"`
-	NotificationType     string          `json:"notification_type"`
-	LastAssistantMessage string          `json:"last_assistant_message"`
-	StopHookActive       bool            `json:"stop_hook_active"`
-	Prompt               string          `json:"prompt"`
+	SessionID        string          `json:"session_id"`
+	Cwd              string          `json:"cwd"`
+	Event            string          `json:"hook_event_name"`
+	PermissionMode   string          `json:"permission_mode"`
+	ToolName         string          `json:"tool_name"`
+	ToolInput        json.RawMessage `json:"tool_input"`
+	ToolResponse     json.RawMessage `json:"tool_response"`
+	Message          string          `json:"message"`
+	Title            string          `json:"title"`
+	NotificationType string          `json:"notification_type"`
+	// Stop, StopFailure.
+	LastAssistantMessage string `json:"last_assistant_message"`
+	StopHookActive       bool   `json:"stop_hook_active"`
+	Error                string `json:"error"`
+	ErrorDetails         string `json:"error_details"`
+	// UserPromptSubmit.
+	Prompt string `json:"prompt"`
+	// SessionEnd.
+	Reason string `json:"reason"`
+	// Elicitation.
+	MCPServerName   string          `json:"mcp_server_name"`
+	Mode            string          `json:"mode"`
+	RequestedSchema json.RawMessage `json:"requested_schema"`
 }
 
-// Env controls the hooks (ANET_INBOX_TASK: see taskID): ANET_INBOX_HEADLESS=1 marks a run without a
-// person at the terminal (an expired ask is then a denial, not a fall back
-// to the terminal prompt); ANET_INBOX_THREAD and ANET_INBOX_AGENT name the
-// thread and the agent; ANET_INBOX_LONG_TURN_S sets the threshold for the
-// finished notice (default 120 s).
+// The environment of a hook. ANET_INBOX_HEADLESS=1 marks a run without a
+// person at the terminal (an expired request is then a denial, not a fall
+// back to the terminal, and the owner counts as away); ANET_INBOX_TASK
+// binds the run to a task (set by the scheduler); ANET_INBOX_THREAD and
+// ANET_INBOX_AGENT name the thread and the agent.
 func headless() bool { return os.Getenv("ANET_INBOX_HEADLESS") == "1" }
 
-// taskID is the task a scheduled run works on (ANET_INBOX_TASK, set by the
-// scheduler), so that its requests belong to the task.
 func taskID() string {
 	if t := os.Getenv("ANET_INBOX_TASK"); contract.ValidToken(t, contract.MaxIDLen) {
 		return t
@@ -60,14 +84,31 @@ func taskID() string {
 	return ""
 }
 
-func thread(in Input) string {
+// Thread is the thread of a session: ANET_INBOX_THREAD, else
+// claude:<directory>, the rule the MCP server follows too.
+func Thread(cwd string) string {
 	if t := os.Getenv("ANET_INBOX_THREAD"); t != "" {
 		return t
 	}
-	base := filepath.Base(in.Cwd)
-	t := "claude:" + base
-	if !contract.ValidToken(t, contract.MaxThreadLen) {
-		t = "claude"
+	return ThreadFor("claude", cwd)
+}
+
+// ThreadFor makes the thread <app>:<base name of dir>, keeping only the
+// characters a thread may hold.
+func ThreadFor(app, dir string) string {
+	base := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
+			return r
+		}
+		return '-'
+	}, filepath.Base(dir))
+	base = strings.Trim(base, "-.")
+	t := app + ":" + base
+	if len(t) > contract.MaxThreadLen {
+		t = t[:contract.MaxThreadLen]
+	}
+	if base == "" || !contract.ValidToken(t, contract.MaxThreadLen) {
+		return app
 	}
 	return t
 }
@@ -79,44 +120,164 @@ func agentName() string {
 	return "Claude Code"
 }
 
-// Run executes one hook: event is permission, notification, stop or prompt.
-// It never fails Claude Code: on any problem it gives no decision.
-func Run(event string, lay paths.Layout, stdin io.Reader, stdout, stderr io.Writer) int {
+// Run executes one hook: event is the subcommand of `anet-inbox hook`
+// (permission, question, plan-approval, elicitation, prompt, todo, post,
+// notification, stop, stop-failure, session-end), args its options
+// (--messages). It always returns 0.
+func Run(event string, args []string, lay paths.Layout, stdin io.Reader, stdout, stderr io.Writer) int {
 	raw, _ := io.ReadAll(io.LimitReader(stdin, 4<<20))
 	var in Input
 	if err := json.Unmarshal(raw, &in); err != nil {
 		fmt.Fprintln(stderr, "anet-inbox: unreadable hook input")
 		return 0
 	}
-	cl := localapi.NewClient(lay.LocalSocket())
+	h := handler{cl: localapi.NewClient(lay.LocalSocket()), in: in, out: stdout, log: stderr}
+	for _, a := range args {
+		if a == "--messages" {
+			h.messages = true
+		}
+	}
 	switch event {
 	case "permission":
-		return permission(cl, in, stdout, stderr)
+		h.permission()
+	case "question":
+		h.question()
+	case "plan-approval":
+		h.planApproval()
+	case "elicitation":
+		h.elicitation()
 	case "prompt":
-		markTurn(lay, in.SessionID)
-	case "stop":
-		stop(cl, lay, in)
+		h.prompt()
+	case "todo":
+		h.todo()
+	case "post":
+		h.post()
 	case "notification":
-		notification(cl, in)
+		h.notification()
+	case "stop":
+		h.stop()
+	case "stop-failure":
+		h.stopFailure()
+	case "session-end":
+		h.sessionEnd()
 	default:
 		fmt.Fprintln(stderr, "anet-inbox: unknown hook", event)
 	}
 	return 0
 }
 
-type decision struct {
-	Behavior  string `json:"behavior"`
-	Message   string `json:"message,omitempty"`
-	Interrupt bool   `json:"interrupt,omitempty"`
+type handler struct {
+	cl       *localapi.Client
+	in       Input
+	out      io.Writer
+	log      io.Writer
+	messages bool // deliver the owner's messages (profile messages)
 }
 
-func decide(w io.Writer, d decision) {
-	json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]any{
-		"hookEventName": "PermissionRequest", "decision": d,
-	}})
+// terminalIdle measures the owner's presence at the session's terminal
+// (replaced in tests).
+var terminalIdle = TerminalIdle
+
+func (h handler) emit(v any) { json.NewEncoder(h.out).Encode(v) }
+
+func (h handler) logf(format string, a ...any) { fmt.Fprintf(h.log, "anet-inbox: "+format+"\n", a...) }
+
+func (h handler) thread() string { return Thread(h.in.Cwd) }
+
+// idleS is the time since the last input at the session's terminal, which
+// the Inbox compares with the routing policy's away_after_s. A headless
+// run has no terminal.
+func (h handler) idleS() *int {
+	if headless() {
+		return nil
+	}
+	return terminalIdle()
 }
 
-func permission(cl *localapi.Client, in Input, stdout, stderr io.Writer) int {
+// turn reports a turn event and returns the owner's messages it took.
+func (h handler) turn(ev core.Turn, timeout time.Duration) []store.Input {
+	ev.Source, ev.SourceRef, ev.TaskID = Source, h.in.SessionID, taskID()
+	ev.App, ev.Thread, ev.Agent, ev.Headless = contract.AppClaudeCode, h.thread(), agentName(), headless()
+	if ev.SourceRef == "" && ev.TaskID == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var res struct {
+		Inbound []store.Input `json:"inbound"`
+	}
+	if err := h.cl.Do(ctx, "POST", "/v1/turns", ev, &res); err != nil {
+		h.logf("%v", err)
+		return nil
+	}
+	return res.Inbound
+}
+
+// ownerText puts the owner's messages into words for Claude.
+func ownerText(ins []store.Input) string {
+	var b strings.Builder
+	for i, in := range ins {
+		if i > 0 {
+			b.WriteString("\n")
+		}
+		from := in.FromName
+		if from == "" {
+			from = "ANet Inbox"
+		}
+		fmt.Fprintf(&b, "Message from the owner (%s): %s", from, strings.TrimSpace(in.Text))
+	}
+	return b.String()
+}
+
+// ask creates a request and waits for its outcome. When Claude Code ends
+// the hook (the person at the terminal interrupted it), the request is
+// withdrawn from the devices.
+func (h handler) ask(req core.AskRequest) (localapi.AskResult, error) {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	defer stop()
+	var res localapi.AskResult
+	if err := h.cl.Do(ctx, "POST", "/v1/ask", req, &res); err != nil {
+		return res, err
+	}
+	for res.State == "waiting" {
+		wait := min(max(time.Until(time.Unix(res.Expires, 0))+5*time.Second, time.Second), time.Hour)
+		err := h.cl.Do(ctx, "GET", fmt.Sprintf("/v1/ask?id=%s&wait=%d", res.ID, int(wait.Seconds())), nil, &res)
+		if ctx.Err() != nil {
+			c2, cancel := context.WithTimeout(context.Background(), time.Second)
+			h.cl.Do(c2, "POST", "/v1/ask/cancel", map[string]string{"id": res.ID}, nil)
+			cancel()
+			return res, ctx.Err()
+		}
+		if err != nil {
+			return res, err
+		}
+		if res.State == "waiting" && time.Now().Unix() > res.Expires+60 {
+			return res, errors.New("the request outlived its expiry")
+		}
+	}
+	return res, nil
+}
+
+func (h handler) baseAsk() core.AskRequest {
+	return core.AskRequest{Thread: h.thread(), Agent: agentName(), Source: Source, SourceRef: h.in.SessionID, TaskID: taskID(),
+		Headless: headless(), App: contract.AppClaudeCode, IdleS: h.idleS()}
+}
+
+// ------------------------------------------------------------- decisions
+
+func (h handler) decide(behavior, message string) {
+	d := map[string]any{"behavior": behavior}
+	if message != "" {
+		d["message"] = message
+	}
+	h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PermissionRequest", "decision": d}})
+}
+
+// permission: PermissionRequest. Allowed or denied on a device; otherwise
+// no decision, so that Claude Code asks at the terminal (in a headless run:
+// denied).
+func (h handler) permission() {
+	in := h.in
 	r := risk.Classify(in.ToolName, in.ToolInput)
 	detail := ""
 	if len(in.ToolInput) > 0 {
@@ -125,239 +286,475 @@ func permission(cl *localapi.Client, in Input, stdout, stderr io.Writer) int {
 	if in.Cwd != "" {
 		detail = contract.Clip("cwd="+in.Cwd+"\n"+detail, contract.MaxDetailByte)
 	}
-	req := core.AskRequest{Text: r.Summary, Thread: thread(in), Agent: agentName(), Risk: r.Risk, Category: r.Category,
-		Reason: r.Reason, Detail: detail, Source: "hook:claude", Headless: headless(), TaskID: taskID()}
-	ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
-	defer cancel()
-	var res localapi.AskResult
-	err := cl.Do(ctx, "POST", "/v1/ask?wait=3600", req, &res)
+	req := h.baseAsk()
+	req.Text, req.Risk, req.Category, req.Reason, req.Detail = r.Summary, r.Risk, r.Category, r.Reason, detail
+	res, err := h.ask(req)
 	if err != nil {
-		// No Inbox, or no device can answer: Claude Code asks at the terminal.
-		fmt.Fprintln(stderr, "anet-inbox:", err)
-		if headless() {
-			var api *localapi.APIError
-			if errors.As(err, &api) {
-				decide(stdout, decision{Behavior: "deny", Message: "No device of the owner could be asked: " + api.Code})
-			}
+		h.logf("%v", err)
+		var api *localapi.APIError
+		if headless() && errors.As(err, &api) {
+			h.decide("deny", "No device of the owner could be asked: "+api.Code)
 		}
-		return 0
+		return
 	}
 	switch res.State {
 	case "allowed":
-		decide(stdout, decision{Behavior: "allow"})
+		h.decide("allow", "")
 	case "denied":
-		decide(stdout, decision{Behavior: "deny", Message: "The owner denied this on " + res.By + "."})
+		h.decide("deny", "The owner denied this on "+res.By+".")
 	case "expired", "cancelled":
 		if headless() {
-			decide(stdout, decision{Behavior: "deny", Message: "No answer before the request expired; treated as denied."})
+			h.decide("deny", "No answer before the request expired; treated as denied.")
 		}
-		// With a person at the terminal: no decision, Claude Code prompts.
 	}
-	return 0
 }
 
-func turnFile(lay paths.Layout, session string) string {
-	session = strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
-			return r
-		}
-		return '_'
-	}, session)
-	return filepath.Join(lay.Run(), "turns", session)
+func (h handler) preToolUse(decision, reason string, updated any) {
+	o := map[string]any{"hookEventName": "PreToolUse", "permissionDecision": decision}
+	if reason != "" {
+		o["permissionDecisionReason"] = reason
+	}
+	if updated != nil {
+		o["updatedInput"] = updated
+	}
+	h.emit(map[string]any{"hookSpecificOutput": o})
 }
 
-func markTurn(lay paths.Layout, session string) {
-	if session == "" {
+// toolInput is the tool's input as Claude Code gave it, to return with
+// changes.
+func (h handler) toolInput() map[string]any {
+	m := map[string]any{}
+	json.Unmarshal(h.in.ToolInput, &m)
+	return m
+}
+
+type questionInput struct {
+	Questions []struct {
+		Question string `json:"question"`
+		Header   string `json:"header"`
+		Options  []struct {
+			Label       string `json:"label"`
+			Description string `json:"description"`
+		} `json:"options"`
+		MultiSelect bool `json:"multiSelect"`
+	} `json:"questions"`
+}
+
+// freeAnswer is the longest free-text answer a device may give to a
+// question ("Other" at the terminal).
+const freeAnswer = 500
+
+// question: PreToolUse for AskUserQuestion. The questions go to the
+// devices (by default only while the owner is away); the answers return
+// to Claude as the tool's own answers. Skipped, expired or not sent: no
+// decision, so that Claude Code asks at the terminal.
+func (h handler) question() {
+	var qi questionInput
+	if json.Unmarshal(h.in.ToolInput, &qi) != nil || len(qi.Questions) == 0 || len(qi.Questions) > contract.MaxQuestions {
 		return
 	}
-	p := turnFile(lay, session)
-	os.MkdirAll(filepath.Dir(p), 0o700)
-	os.WriteFile(p, []byte(strconv.FormatInt(time.Now().Unix(), 10)), 0o600)
-}
-
-func stop(cl *localapi.Client, lay paths.Layout, in Input) {
-	if in.StopHookActive || in.SessionID == "" {
-		return
+	req := h.baseAsk()
+	req.Form = contract.FormQuestions
+	for _, q := range qi.Questions {
+		cq := contract.Question{Text: q.Question, Header: q.Header, Multi: q.MultiSelect, Free: freeAnswer}
+		for _, o := range q.Options {
+			cq.Options = append(cq.Options, contract.QOption{Label: o.Label, Desc: o.Description})
+		}
+		req.Questions = append(req.Questions, cq)
 	}
-	p := turnFile(lay, in.SessionID)
-	b, err := os.ReadFile(p)
-	os.Remove(p)
+	req.Text = qi.Questions[0].Question
+	if n := len(qi.Questions); n > 1 {
+		req.Text = fmt.Sprintf("%s (and %d more)", req.Text, n-1)
+	}
+	res, err := h.ask(req)
 	if err != nil {
+		h.logf("%v", err)
 		return
 	}
-	started, _ := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	threshold := int64(120)
-	if v, err := strconv.ParseInt(os.Getenv("ANET_INBOX_LONG_TURN_S"), 10, 64); err == nil && v >= 0 {
-		threshold = v
-	}
-	took := time.Now().Unix() - started
-	if started == 0 || took < threshold {
+	if res.State != "chosen" {
 		return
 	}
-	text := strings.Join(strings.Fields(in.LastAssistantMessage), " ")
-	if text == "" {
-		text = "The turn ended."
+	answers := map[string]string{}
+	for i, q := range qi.Questions {
+		if i < len(res.Values) && len(res.Values[i]) > 0 {
+			answers[q.Question] = strings.Join(res.Values[i], ", ")
+		}
 	}
-	pri := contract.PriNormal
-	title := fmt.Sprintf("%s finished after %s", agentName(), human(took))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cl.Do(ctx, "POST", "/v1/notify", core.NoticeRequest{Title: title, Text: contract.Clip(text, 1500), Thread: thread(in), Agent: agentName(), Pri: &pri}, nil)
+	if len(answers) == 0 {
+		return // skipped: the terminal asks
+	}
+	upd := h.toolInput()
+	upd["answers"] = answers
+	h.preToolUse("allow", "", upd)
 }
 
-func human(s int64) string {
-	if s < 90 {
-		return fmt.Sprintf("%d s", s)
-	}
-	if s < 5400 {
-		return fmt.Sprintf("%d min", (s+30)/60)
-	}
-	return fmt.Sprintf("%.1f h", float64(s)/3600)
-}
+// maxPlanFile bounds a plan read from its file.
+const maxPlanFile = 64 << 10
 
-func notification(cl *localapi.Client, in Input) {
-	var pri int
-	switch in.NotificationType {
-	case "idle_prompt":
-		pri = contract.PriNormal
-	case "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog":
-		pri = contract.PriUrgent
-	default:
-		// permission_prompt is covered by the PermissionRequest hook; the
-		// other types are not for the owner's devices.
-		return
+// planApproval: PreToolUse for ExitPlanMode. Approved on a device: Claude
+// leaves plan mode; "Keep planning": Claude stays in plan mode and learns
+// why. Otherwise no decision: the terminal asks.
+func (h handler) planApproval() {
+	var pi struct {
+		Plan         string `json:"plan"`
+		PlanFilePath string `json:"planFilePath"`
 	}
-	text := in.Message
-	if text == "" {
-		text = "Waiting for input."
+	json.Unmarshal(h.in.ToolInput, &pi)
+	plan := pi.Plan
+	if strings.TrimSpace(plan) == "" && pi.PlanFilePath != "" {
+		if f, err := os.Open(pi.PlanFilePath); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(f, maxPlanFile))
+			f.Close()
+			plan = string(b)
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cl.Do(ctx, "POST", "/v1/notify", core.NoticeRequest{Title: agentName(), Text: text, Thread: thread(in), Agent: agentName(), Pri: &pri}, nil)
-}
-
-// ------------------------------------------------------------- install
-
-const marker = "anet-inbox hook "
-
-// InstallClaude merges the Inbox's hooks into a Claude Code settings file,
-// keeping every other entry, and writes a backup first. ttl is the life of
-// an interactive ask; the hook's timeout is set above it.
-func InstallClaude(settingsPath, binary string, ttl int) (string, error) {
-	settings, raw, err := readSettings(settingsPath)
+	if strings.TrimSpace(plan) == "" {
+		return // nothing a device could show
+	}
+	req := h.baseAsk()
+	req.Form, req.Risk, req.Category = contract.FormPlan, 1, "other"
+	req.Text = contract.Clip("Approve plan: "+planTitle(plan), 200)
+	req.Detail = contract.Clip(plan, contract.MaxDetailByte)
+	res, err := h.ask(req)
 	if err != nil {
-		return "", err
+		h.logf("%v", err)
+		return
 	}
-	hooks, _ := settings["hooks"].(map[string]any)
-	if hooks == nil {
-		hooks = map[string]any{}
-	}
-	add := func(event, matcher, sub string, timeout int) {
-		groups, _ := hooks[event].([]any)
-		groups = withoutOurs(groups)
-		h := map[string]any{"type": "command", "command": shellQuote(binary) + " hook " + sub}
-		if timeout > 0 {
-			h["timeout"] = timeout
+	switch res.State {
+	case "allowed":
+		h.preToolUse("allow", "", h.toolInput())
+	case "denied":
+		reason := "The owner chose to keep planning"
+		if res.By != "" {
+			reason += " (on " + res.By + ")"
 		}
-		g := map[string]any{"hooks": []any{h}}
-		if matcher != "" {
-			g["matcher"] = matcher
+		reason += "."
+		if t := strings.TrimSpace(res.Text); t != "" {
+			reason += " " + t
 		}
-		hooks[event] = append(groups, g)
+		h.preToolUse("deny", reason, nil)
 	}
-	add("PermissionRequest", "*", "permission", max(ttl, 60)+60)
-	add("UserPromptSubmit", "", "prompt", 10)
-	add("Stop", "", "stop", 15)
-	add("Notification", "", "notification", 15)
-	settings["hooks"] = hooks
-	return writeSettings(settingsPath, settings, raw)
 }
 
-// UninstallClaude removes only the entries the Inbox wrote.
-func UninstallClaude(settingsPath string) (string, error) {
-	settings, raw, err := readSettings(settingsPath)
+// planTitle is the first line of a plan without Markdown marks.
+func planTitle(plan string) string {
+	for _, l := range strings.Split(plan, "\n") {
+		l = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(l), "#*-> "))
+		if l != "" {
+			return contract.Clip(l, contract.MaxTitleBytes)
+		}
+	}
+	return "the plan"
+}
+
+// elicitation: an MCP server asks for input. A simple form (one field: a
+// choice, yes or no, or a short text) goes to the devices; the answer
+// returns as the user's response, "Decline" as a decline. Anything else,
+// or no answer: the terminal shows Claude Code's dialog.
+func (h handler) elicitation() {
+	if h.in.Mode != "" && h.in.Mode != "form" {
+		return
+	}
+	f, ok := simpleForm(h.in.RequestedSchema)
+	if !ok {
+		return
+	}
+	req := h.baseAsk()
+	req.Form = contract.FormElicitation
+	req.Text = strings.TrimSpace(h.in.Message)
+	if req.Text == "" {
+		req.Text = f.title
+	}
+	if h.in.MCPServerName != "" {
+		req.Text = contract.Clip(h.in.MCPServerName+": "+req.Text, 1000)
+	}
+	req.Options, req.Free = f.labels, f.free
+	if f.desc != "" {
+		req.Detail = contract.Clip(f.desc, contract.MaxDetailByte)
+	}
+	res, err := h.ask(req)
 	if err != nil {
-		return "", err
+		h.logf("%v", err)
+		return
 	}
-	hooks, _ := settings["hooks"].(map[string]any)
-	for event, v := range hooks {
-		groups, _ := v.([]any)
-		groups = withoutOurs(groups)
-		if len(groups) == 0 {
-			delete(hooks, event)
-		} else {
-			hooks[event] = groups
-		}
+	if res.State != "chosen" {
+		return
 	}
-	if hooks != nil && len(hooks) == 0 {
-		delete(settings, "hooks")
+	var vals []string
+	if len(res.Values) > 0 {
+		vals = res.Values[0]
 	}
-	return writeSettings(settingsPath, settings, raw)
+	if len(vals) == 0 {
+		h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "Elicitation", "action": "decline"}})
+		return
+	}
+	v, ok := f.value(vals[0])
+	if !ok {
+		return
+	}
+	h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "Elicitation", "action": "accept",
+		"content": map[string]any{f.name: v}}})
 }
 
-func withoutOurs(groups []any) []any {
-	var out []any
-	for _, g := range groups {
-		gm, _ := g.(map[string]any)
-		hs, _ := gm["hooks"].([]any)
-		var keep []any
-		for _, h := range hs {
-			hm, _ := h.(map[string]any)
-			if cmd, _ := hm["command"].(string); strings.Contains(cmd, marker) {
-				continue
+// form is a requested schema with one field.
+type form struct {
+	name, title, desc string
+	kind              string   // enum, boolean, string, number, integer
+	labels            []string // what a device shows
+	values            []any    // enum: the value of each label
+	free              int
+}
+
+func (f form) value(answer string) (any, bool) {
+	switch f.kind {
+	case "enum":
+		for i, l := range f.labels {
+			if l == answer {
+				return f.values[i], true
 			}
-			keep = append(keep, h)
 		}
-		if len(keep) == 0 && len(hs) > 0 {
-			continue
+	case "boolean":
+		switch answer {
+		case f.labels[0]:
+			return true, true
+		case f.labels[1]:
+			return false, true
 		}
-		if len(keep) != len(hs) {
-			gm["hooks"] = keep
-		}
-		out = append(out, g)
+	case "string":
+		return answer, true
+	case "number":
+		x, err := strconv.ParseFloat(strings.TrimSpace(answer), 64)
+		return x, err == nil
+	case "integer":
+		x, err := strconv.ParseInt(strings.TrimSpace(answer), 10, 64)
+		return x, err == nil
 	}
-	return out
+	return nil, false
 }
 
-func readSettings(path string) (map[string]any, []byte, error) {
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]any{}, nil, nil
+// simpleForm reads a requested schema of exactly one field: a string with
+// at most 7 choices (enum, or oneOf with const and title), a boolean, a
+// short string or a number.
+func simpleForm(raw json.RawMessage) (form, bool) {
+	var s struct {
+		Type       string `json:"type"`
+		Properties map[string]struct {
+			Type        string   `json:"type"`
+			Title       string   `json:"title"`
+			Description string   `json:"description"`
+			Enum        []any    `json:"enum"`
+			EnumNames   []string `json:"enumNames"`
+			OneOf       []struct {
+				Const any    `json:"const"`
+				Title string `json:"title"`
+			} `json:"oneOf"`
+			MaxLength int `json:"maxLength"`
+		} `json:"properties"`
 	}
-	if err != nil {
-		return nil, nil, err
+	if json.Unmarshal(raw, &s) != nil || (s.Type != "" && s.Type != "object") || len(s.Properties) != 1 {
+		return form{}, false
 	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, nil, fmt.Errorf("%s is not valid JSON; not changed: %w", path, err)
+	for name, p := range s.Properties {
+		f := form{name: name, title: p.Title, desc: p.Description}
+		if f.title == "" {
+			f.title = name
+		}
+		switch {
+		case len(p.Enum) > 0 || len(p.OneOf) > 0:
+			f.kind = "enum"
+			for i, v := range p.Enum {
+				label := fmt.Sprint(v)
+				if i < len(p.EnumNames) && p.EnumNames[i] != "" {
+					label = p.EnumNames[i]
+				}
+				f.labels, f.values = append(f.labels, label), append(f.values, v)
+			}
+			for _, o := range p.OneOf {
+				label := o.Title
+				if label == "" {
+					label = fmt.Sprint(o.Const)
+				}
+				f.labels, f.values = append(f.labels, label), append(f.values, o.Const)
+			}
+			if len(f.labels) < 1 || len(f.labels) > contract.MaxOptions-1 || !distinct(f.labels) {
+				return form{}, false
+			}
+		case p.Type == "boolean":
+			f.kind, f.labels = "boolean", []string{"Yes", "No"}
+		case p.Type == "string":
+			f.kind, f.free = "string", freeAnswer
+			if p.MaxLength > 0 {
+				f.free = min(p.MaxLength, contract.MaxFree)
+			}
+		case p.Type == "number" || p.Type == "integer":
+			f.kind, f.free = p.Type, 40
+		default:
+			return form{}, false
+		}
+		return f, true
 	}
-	if m == nil {
-		m = map[string]any{}
-	}
-	return m, raw, nil
+	return form{}, false
 }
 
-func writeSettings(path string, settings map[string]any, original []byte) (string, error) {
-	out, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
-		return "", err
+func distinct(ls []string) bool {
+	seen := map[string]bool{}
+	for _, l := range ls {
+		if l == "" || seen[l] {
+			return false
+		}
+		seen[l] = true
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", err
+	return true
+}
+
+// ------------------------------------------------------------- progress
+
+// prompt: UserPromptSubmit. A turn starts; with --messages, the owner's
+// messages held since the last turn reach Claude with the prompt.
+func (h handler) prompt() {
+	// Only the start of the prompt is needed: the title is its first line.
+	ins := h.turn(core.Turn{Event: "start", Title: contract.Clip(h.in.Prompt, 2048), Deliver: h.messages}, 3*time.Second)
+	if len(ins) > 0 {
+		h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "additionalContext": ownerText(ins)}})
 	}
-	backup := ""
-	if original != nil {
-		backup = path + ".anet-inbox-" + time.Now().Format("20060102-150405") + ".bak"
-		if err := os.WriteFile(backup, original, 0o600); err != nil {
-			return "", err
+}
+
+// post: PostToolUse (profile messages). The owner's messages reach Claude
+// with the tool's result.
+func (h handler) post() {
+	if ins := h.turn(core.Turn{Event: "deliver"}, 2*time.Second); len(ins) > 0 {
+		h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse", "additionalContext": ownerText(ins)}})
+	}
+}
+
+// todo: PostToolUse for the plan tools (TaskCreate and TaskUpdate; TodoWrite
+// in earlier versions). The plan's progress becomes milestones.
+func (h handler) todo() {
+	u, ok := PlanFromTool(h.in.ToolName, h.in.ToolInput, h.in.ToolResponse)
+	if !ok {
+		return
+	}
+	h.turn(core.Turn{Event: "plan", Plan: &u}, 3*time.Second)
+}
+
+// PlanFromTool reads a change of the agent's plan from a call of a plan
+// tool and its result.
+func PlanFromTool(tool string, input, response json.RawMessage) (core.PlanUpdate, bool) {
+	switch tool {
+	case "TaskCreate":
+		var in struct {
+			Subject    string `json:"subject"`
+			ActiveForm string `json:"activeForm"`
+		}
+		var out struct {
+			Task struct {
+				ID      string `json:"id"`
+				Subject string `json:"subject"`
+			} `json:"task"`
+		}
+		json.Unmarshal(input, &in)
+		json.Unmarshal(response, &out)
+		if out.Task.ID == "" {
+			return core.PlanUpdate{}, false
+		}
+		subject := in.Subject
+		if subject == "" {
+			subject = out.Task.Subject
+		}
+		return core.PlanUpdate{Items: []core.PlanItem{{ID: out.Task.ID, Subject: subject, Active: in.ActiveForm, Status: "pending"}}}, true
+	case "TaskUpdate":
+		var in struct {
+			TaskID     string `json:"taskId"`
+			Status     string `json:"status"`
+			Subject    string `json:"subject"`
+			ActiveForm string `json:"activeForm"`
+		}
+		var out struct {
+			StatusChange struct {
+				To string `json:"to"`
+			} `json:"statusChange"`
+		}
+		json.Unmarshal(input, &in)
+		json.Unmarshal(response, &out)
+		if in.TaskID == "" {
+			return core.PlanUpdate{}, false
+		}
+		status := in.Status
+		if out.StatusChange.To != "" {
+			status = out.StatusChange.To
+		}
+		return core.PlanUpdate{Items: []core.PlanItem{{ID: in.TaskID, Subject: in.Subject, Active: in.ActiveForm, Status: status}}}, true
+	case "TodoWrite":
+		var in struct {
+			Todos []struct {
+				Content    string `json:"content"`
+				Status     string `json:"status"`
+				ActiveForm string `json:"activeForm"`
+			} `json:"todos"`
+		}
+		if json.Unmarshal(input, &in) != nil {
+			return core.PlanUpdate{}, false
+		}
+		u := core.PlanUpdate{Replace: true, Items: []core.PlanItem{}}
+		for i, t := range in.Todos {
+			u.Items = append(u.Items, core.PlanItem{ID: strconv.Itoa(i), Subject: t.Content, Active: t.ActiveForm, Status: t.Status})
+		}
+		return u, true
+	}
+	return core.PlanUpdate{}, false
+}
+
+// notification: Notification. Waiting for a prompt ends a turn that never
+// stopped (an interrupted one); Claude needing the owner at the computer
+// shows the task waiting, or sends an urgent notice while the owner is
+// away.
+func (h handler) notification() {
+	switch h.in.NotificationType {
+	case "idle_prompt":
+		h.turn(core.Turn{Event: "idle"}, 3*time.Second)
+	case "agent_needs_input", "elicitation_dialog", "elicitation_url_dialog":
+		text := h.in.Message
+		if text == "" {
+			text = "Waiting for input at the computer."
+		}
+		h.turn(core.Turn{Event: "attention", Text: text, IdleS: h.idleS()}, 3*time.Second)
+	}
+}
+
+// stop: Stop. With --messages, the owner's messages that arrived during the
+// turn keep Claude working with them; otherwise the turn ends, with Claude's
+// last message as its result.
+func (h handler) stop() {
+	text := contract.Clip(strings.Join(strings.Fields(h.in.LastAssistantMessage), " "), 1500)
+	ins := h.turn(core.Turn{Event: "stop", Text: text, Deliver: h.messages}, 5*time.Second)
+	if len(ins) > 0 {
+		h.emit(map[string]any{"decision": "block", "reason": ownerText(ins)})
+	}
+}
+
+// stopFailure: StopFailure. The turn ended on an error of the model's
+// service: the task failed.
+func (h handler) stopFailure() {
+	why := map[string]string{
+		"rate_limit": "the rate limit was reached", "authentication_failed": "authentication failed",
+		"billing_error": "a billing error", "server_error": "a server error", "max_output_tokens": "the output limit was reached",
+		"invalid_request": "an invalid request", "model_not_found": "the model was not found",
+	}[h.in.Error]
+	if why == "" {
+		why = "an error"
+		if h.in.Error != "" && h.in.Error != "unknown" {
+			why += " (" + h.in.Error + ")"
 		}
 	}
-	return backup, paths.WriteFileAtomic(path, append(out, '\n'), 0o600)
+	text := "Claude Code stopped: " + why + "."
+	if d := strings.TrimSpace(h.in.ErrorDetails); d != "" {
+		text += " " + contract.Clip(d, 300)
+	}
+	h.turn(core.Turn{Event: "fail", Text: text}, 3*time.Second)
 }
 
-func shellQuote(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t'\"$`\\") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+// sessionEnd: SessionEnd. An open turn is cancelled and its requests
+// withdrawn; messages to the session no longer wait for it.
+func (h handler) sessionEnd() {
+	h.turn(core.Turn{Event: "end"}, time.Second)
 }

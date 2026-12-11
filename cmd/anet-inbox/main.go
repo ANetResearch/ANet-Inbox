@@ -50,7 +50,8 @@ Usage:
 
   anet-inbox notify [--pri 0|1|2] [--title T] [--thread T] TEXT
   anet-inbox send TEXT             a plain message to every device
-  anet-inbox ask [--risk 0|1|2] [--category C] [--option O]... [--ttl S] [--no-wait] TEXT
+  anet-inbox ask [--risk 0|1|2] [--category C] [--option O]... [--choice | --question | --multi]
+                 [--free N] [--task ID] [--ttl S] [--no-wait] TEXT
                                    exit status: 0 allowed or chosen, 1 denied,
                                    2 expired, 3 no device can answer, 4 error
   anet-inbox inbox [--thread T] [--follow]
@@ -59,6 +60,14 @@ Usage:
   anet-inbox tasks input ID
   anet-inbox tasks progress ID [STEP]
   anet-inbox tasks finish ID [--failed] TEXT
+  anet-inbox task start [--thread T] TITLE       declare a task; prints its id
+  anet-inbox task step ID [--n N --of M] TEXT    a milestone
+  anet-inbox task say ID TEXT                    a message to the owner
+  anet-inbox task finish ID [--failed | --cancelled] TEXT
+  anet-inbox task cancel ID
+  anet-inbox task followup ID                    start the messages held for an
+                                                 ended turn as a new task
+  anet-inbox messages [--wait S] ID              the owner's messages to a task
 
   anet-inbox routing               show the routing policy
   anet-inbox routing set KEY=VALUE...
@@ -73,11 +82,16 @@ Usage:
   anet-inbox devices add AID --kind card|phone|desktop [--name N] [--features ask,result]
   anet-inbox devices remove AID
 
-  anet-inbox hooks install claude [--settings PATH] [--yes]
-  anet-inbox hooks uninstall claude [--settings PATH]
-  anet-inbox hook permission|prompt|stop|notification   (called by Claude Code)
-  anet-inbox mcp                   MCP server on stdio (tools: notify, ask, send,
-                                   next_task, task_input, report_progress, finish_task, inbox)
+  anet-inbox hooks install claude [--profile decisions,progress,messages] [--settings PATH]
+                                  [--dry-run] [--json] [--yes]
+  anet-inbox hooks uninstall claude [--settings PATH] [--dry-run] [--json] [--yes]
+  anet-inbox hooks status claude [--settings PATH] [--json]
+  anet-inbox hook EVENT            (called by Claude Code)
+  anet-inbox mcp                   MCP server on stdio
+  anet-inbox mcp install claude [--scope user|project] [--file PATH] [--claude PATH]
+                                [--dry-run] [--json] [--yes]
+  anet-inbox mcp uninstall claude [--scope user|project] [--file PATH] [--claude PATH]
+                                  [--dry-run] [--json] [--yes]
 
 Environment: ANET_INBOX_DIR (default ~/.anet-inbox), ANET_DATA_DIR (the anet node's data directory).
 `
@@ -118,14 +132,22 @@ func main() {
 		err = routingCmd(lay, args)
 	case "grants":
 		err = grantsCmd(lay, args)
+	case "task":
+		err = taskCmd(lay, args)
+	case "messages":
+		err = messagesCmd(lay, args)
 	case "hook":
 		if len(args) < 1 {
-			log.Fatal("usage: anet-inbox hook permission|prompt|stop|notification")
+			log.Fatal("usage: anet-inbox hook EVENT (called by Claude Code)")
 		}
-		os.Exit(hooks.Run(args[0], lay, os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(hooks.Run(args[0], args[1:], lay, os.Stdin, os.Stdout, os.Stderr))
 	case "hooks":
-		err = hooksCmd(lay, args)
+		err = hooksCmd(lay, args, os.Stdin, os.Stdout)
 	case "mcp":
+		if len(args) > 0 && (args[0] == "install" || args[0] == "uninstall") {
+			err = mcpCmd(lay, args, os.Stdin, os.Stdout)
+			break
+		}
 		err = mcp.Serve(localapi.NewClient(lay.LocalSocket()), os.Stdin, os.Stdout, version)
 	case "version", "--version", "-v":
 		fmt.Println("anet-inbox", version)
@@ -570,11 +592,26 @@ func ask(lay paths.Layout, args []string) int {
 	noWait := fs.Bool("no-wait", false, "print the request id and return")
 	thread := fs.String("thread", "", "thread")
 	detail := fs.String("detail", "", "details for phones and desktops")
+	task := fs.String("task", "", "the task the request belongs to")
+	choice := fs.Bool("choice", false, "a single choice among the options (the default with --option)")
+	question := fs.Bool("question", false, "a question: the options are suggestions, the owner may answer in words")
+	multiSel := fs.Bool("multi", false, "a choice of several options")
+	free := fs.Int("free", 0, "with --question: the longest answer in words, in bytes (default 500)")
 	var opts multi
-	fs.Var(&opts, "option", "an option of a choice (repeat; 2–3 for a card)")
+	fs.Var(&opts, "option", "an option (repeat; 2–3 for a card)")
 	fs.Parse(args)
-	req := core.AskRequest{Text: strings.Join(fs.Args(), " "), Risk: *risk, Category: *category, TTL: *ttl, Thread: *thread, Detail: *detail, Source: "cli"}
-	if len(opts) > 0 {
+	req := core.AskRequest{Text: strings.Join(fs.Args(), " "), Risk: *risk, Category: *category, TTL: *ttl, Thread: *thread, Detail: *detail,
+		Source: "cli", TaskID: *task}
+	switch {
+	case *question:
+		req.Form, req.Options, req.Risk = contract.FormQuestion, opts, 0
+		req.Free = *free
+		if req.Free <= 0 {
+			req.Free = 500
+		}
+	case *multiSel:
+		req.Form, req.Options, req.Risk = contract.FormMulti, opts, 0
+	case *choice || len(opts) > 0:
 		req.Type, req.Options = contract.AskChoice, opts
 		d := len(opts) - 1
 		req.Deny = &d
@@ -587,7 +624,7 @@ func ask(lay paths.Layout, args []string) int {
 	err := client(lay).Do(context.Background(), "POST", path, req, &r)
 	if err != nil {
 		var api *localapi.APIError
-		if errors.As(err, &api) && api.Code == "no_surface" {
+		if errors.As(err, &api) && (api.Code == "no_surface" || api.Code == "owner_present") {
 			fmt.Fprintln(os.Stderr, "anet-inbox:", api.Error())
 			return 3
 		}
@@ -602,7 +639,18 @@ func ask(lay paths.Layout, args []string) int {
 		fmt.Printf("allowed by %s\n", r.By)
 		return 0
 	case "chosen":
-		fmt.Printf("%s (by %s)\n", r.Option, r.By)
+		var vals []string
+		for _, v := range r.Values {
+			vals = append(vals, strings.Join(v, ", "))
+		}
+		if len(vals) == 0 && r.Form == "" {
+			vals = []string{r.Option}
+		}
+		if len(vals) == 0 {
+			fmt.Printf("skipped (by %s)\n", r.By)
+			return 1
+		}
+		fmt.Printf("%s (by %s)\n", strings.Join(vals, "; "), r.By)
 		return 0
 	case "denied":
 		fmt.Printf("denied by %s\n", r.By)
@@ -799,46 +847,6 @@ func devices(lay paths.Layout, args []string) error {
 		return cl.Do(ctx(), "POST", "/v1/devices/remove", map[string]string{"aid": args[1]}, nil)
 	default:
 		return errors.New("usage: anet-inbox devices [list|add|remove]")
-	}
-	return nil
-}
-
-func hooksCmd(lay paths.Layout, args []string) error {
-	if len(args) < 2 || args[1] != "claude" {
-		return errors.New("usage: anet-inbox hooks install|uninstall claude [--settings PATH] [--yes]")
-	}
-	fs := flag.NewFlagSet("hooks", flag.ExitOnError)
-	home, _ := os.UserHomeDir()
-	settings := fs.String("settings", filepath.Join(home, ".claude", "settings.json"), "the Claude Code settings file")
-	yes := fs.Bool("yes", false, "do not ask for confirmation")
-	fs.Parse(args[2:])
-	switch args[0] {
-	case "install":
-		bin, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		cfg, _ := lay.LoadConfig()
-		fmt.Printf("Claude Code will send its permission requests to the owner's devices before it prompts at the\nterminal, and report the end of long turns. The hooks are added to %s; a backup is kept.\n", *settings)
-		if !confirm(*yes, "Add the hooks?") {
-			return errors.New("not changed")
-		}
-		backup, err := hooks.InstallClaude(*settings, bin, cfg.AskTTL)
-		if err != nil {
-			return err
-		}
-		if backup != "" {
-			fmt.Println("Backup:", backup)
-		}
-		fmt.Println("Hooks added. Open /hooks in Claude Code once, or restart it, to load them.")
-	case "uninstall":
-		backup, err := hooks.UninstallClaude(*settings)
-		if err != nil {
-			return err
-		}
-		fmt.Println("Removed the Inbox's hooks. Backup:", backup)
-	default:
-		return errors.New("usage: anet-inbox hooks install|uninstall claude")
 	}
 	return nil
 }
