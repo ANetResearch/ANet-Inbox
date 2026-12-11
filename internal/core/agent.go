@@ -1,9 +1,11 @@
 package core
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"time"
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
 	"github.com/ANetResearch/ANet-Inbox/internal/routing"
@@ -256,4 +258,162 @@ func (c *Core) Present() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return now() < c.presentUntil
+}
+
+// ------------------------------------------------------------- owner actions
+
+// CancelTask ends a task on the owner's behalf: its open requests are
+// withdrawn, its agent learns it from Inbound, and the devices receive the
+// result "cancelled".
+func (c *Core) CancelTask(id, by string) error {
+	t, ok, err := c.st.Task(id)
+	if err != nil || !ok {
+		return fail("unknown_task", "no task %s", id)
+	}
+	if t.Ended() {
+		return fail(contract.ReasonTaskEnded, "the task %s has ended", id)
+	}
+	if asks, err := c.st.TaskAsks(id); err == nil {
+		for _, a := range asks {
+			if a.State == "waiting" {
+				c.CancelAsk(a.Msg.ID)
+			}
+		}
+	}
+	text := c.t("Cancelled", "已取消")
+	if by != "" {
+		text = c.t("Cancelled on ", "已在此设备上取消：") + by
+	}
+	c.st.Audit(id, "task_cancelled", map[string]any{"by": by})
+	return c.Finish(id, "cancelled", text, "")
+}
+
+// SendToTask gives the owner's text, written at this computer (ANet One,
+// the panel), to a task.
+func (c *Core) SendToTask(id, text string) (string, string, error) {
+	t, ok, err := c.st.Task(id)
+	if err != nil || !ok {
+		return "", "", fail("unknown_task", "no task %s", id)
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", "", fail("bad_text", "empty text")
+	}
+	m := contract.Message{ID: contract.NewID("o-"), Kind: contract.KindText, At: now(), ReplyTo: id, Thread: t.Thread, Text: text}
+	if err := contract.Validate(&m); err != nil {
+		return "", "", err
+	}
+	c.st.PutMessage(c.self, "in", m)
+	state, reason := c.toTask(t, c.thisComputer(), m, nil)
+	c.signalMessages()
+	if state == "refused" {
+		return m.ID, state, fail(reason, "the task %s has ended", id)
+	}
+	return m.ID, state, nil
+}
+
+// Inbound is what reached a task for its agent: the owner's texts not yet
+// taken, and whether the task has ended (cancelled by the owner).
+type Inbound struct {
+	Inputs []store.Input `json:"inputs"`
+	State  string        `json:"state"`
+	Ended  bool          `json:"ended"`
+}
+
+// WaitInbound takes the owner's texts to a task, waiting up to wait for
+// one to arrive or for the task to end.
+func (c *Core) WaitInbound(ctx context.Context, id string, wait time.Duration) (Inbound, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		ch := c.Changed()
+		t, ok, err := c.st.Task(id)
+		if err != nil || !ok {
+			return Inbound{}, fail("unknown_task", "no task %s", id)
+		}
+		ins, err := c.st.TakeInputs(id)
+		if err != nil {
+			return Inbound{}, err
+		}
+		if ins == nil {
+			ins = []store.Input{}
+		}
+		in := Inbound{Inputs: ins, State: t.State, Ended: t.Ended()}
+		left := time.Until(deadline)
+		if len(ins) > 0 || in.Ended || left <= 0 {
+			return in, nil
+		}
+		select {
+		case <-ch:
+		case <-time.After(left):
+		case <-ctx.Done():
+			return in, nil
+		}
+	}
+}
+
+// ------------------------------------------------------------- turns
+
+// Turn is a lifecycle event of an interactive agent session, as an agent
+// hook reports it: a turn starts when the owner submits a prompt and stops
+// when the agent finishes answering.
+type Turn struct {
+	Event     string `json:"event"` // start, stop, fail, interrupt, end
+	Source    string `json:"source,omitempty"`
+	SourceRef string `json:"source_ref"` // the session
+	Thread    string `json:"thread,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+	App       string `json:"app,omitempty"`
+	Title     string `json:"title,omitempty"` // start: the prompt (its first line is the title)
+	Text      string `json:"text,omitempty"`  // stop, fail: the summary
+	Headless  bool   `json:"headless,omitempty"`
+}
+
+// TurnEvent applies a turn event. A turn is a provisional task: it reaches
+// the devices only when it runs long enough, asks, reports a milestone or
+// speaks, so that short exchanges at the computer stay at the computer.
+func (c *Core) TurnEvent(tr Turn) (store.Task, error) {
+	if tr.SourceRef == "" {
+		return store.Task{}, fail("bad_turn", "source_ref names the session")
+	}
+	if tr.Source == "" {
+		tr.Source = tr.App
+	}
+	if tr.Source == "" {
+		tr.Source = "local"
+	}
+	ref := hashRef(tr.Source, tr.SourceRef)
+	open, ok, err := c.st.AgentTask(tr.Source, ref)
+	if err != nil {
+		return store.Task{}, err
+	}
+	switch tr.Event {
+	case "start":
+		if ok {
+			return open, nil // the turn is still open (a prompt queued during it)
+		}
+		t, _, err := c.StartTask(TaskRequest{Thread: tr.Thread, Agent: tr.Agent, App: tr.App, Source: tr.Source, Title: tr.Title,
+			SourceRef: tr.SourceRef, Headless: tr.Headless, Provisional: true})
+		return t, err
+	case "stop", "fail", "interrupt", "end":
+		if !ok {
+			return store.Task{}, nil
+		}
+		state, text := "done", tr.Text
+		switch tr.Event {
+		case "fail":
+			state = "failed"
+		case "interrupt":
+			state, text = "cancelled", c.t("Interrupted", "已中断")
+		case "end":
+			state, text = "cancelled", c.t("The session ended", "会话已结束")
+		}
+		if text == "" {
+			text = c.t("Done", "完成")
+		}
+		if err := c.Finish(open.ID, state, text, ""); err != nil {
+			return open, err
+		}
+		t, _, _ := c.st.Task(open.ID)
+		return t, nil
+	}
+	return store.Task{}, fail("bad_turn", "event is start, stop, fail, interrupt or end")
 }

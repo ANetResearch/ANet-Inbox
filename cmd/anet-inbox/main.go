@@ -54,10 +54,19 @@ Usage:
                                    exit status: 0 allowed or chosen, 1 denied,
                                    2 expired, 3 no device can answer, 4 error
   anet-inbox inbox [--thread T] [--follow]
+  anet-inbox tasks [list] [--state open|ended|all]
   anet-inbox tasks next [--wait S] [--thread T]
   anet-inbox tasks input ID
   anet-inbox tasks progress ID [STEP]
   anet-inbox tasks finish ID [--failed] TEXT
+
+  anet-inbox routing               show the routing policy
+  anet-inbox routing set KEY=VALUE...
+                                   change it, for example quiet.card.on=false,
+                                   classes.card.progress=true, card_budget.alerting=10
+  anet-inbox routing reset         restore the defaults
+  anet-inbox grants [--all]        the owner's grants (allow for a task or a time)
+  anet-inbox grants revoke ID
 
   anet-inbox pair [--minutes N]    open a pairing window and show the pairing text
   anet-inbox devices               list the owner's devices
@@ -105,6 +114,10 @@ func main() {
 		err = pair(lay, args)
 	case "devices":
 		err = devices(lay, args)
+	case "routing":
+		err = routingCmd(lay, args)
+	case "grants":
+		err = grantsCmd(lay, args)
 	case "hook":
 		if len(args) < 1 {
 			log.Fatal("usage: anet-inbox hook permission|prompt|stop|notification")
@@ -648,11 +661,32 @@ func shortAID(a string) string {
 }
 
 func tasks(lay paths.Layout, args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: anet-inbox tasks next|input|progress|finish")
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		args = append([]string{"list"}, args...)
 	}
 	cl := client(lay)
 	switch args[0] {
+	case "list":
+		fs := flag.NewFlagSet("list", flag.ExitOnError)
+		state := fs.String("state", "open", "open, ended or all")
+		fs.Parse(args[1:])
+		var r struct {
+			Tasks []core.TaskInfo `json:"tasks"`
+		}
+		if err := cl.Do(ctx(), "GET", "/v1/tasks?state="+*state, nil, &r); err != nil {
+			return err
+		}
+		for _, t := range r.Tasks {
+			step := ""
+			if t.Progress != nil && t.Progress.Step != "" {
+				step = "  " + t.Progress.Step
+			}
+			fmt.Printf("%-9s %-24s %-20s %s%s\n", t.State, t.ID, t.Thread, contract.Clip(t.Title, 60), step)
+		}
+		if len(r.Tasks) == 0 {
+			fmt.Println("No tasks.")
+		}
+		return nil
 	case "next":
 		fs := flag.NewFlagSet("next", flag.ExitOnError)
 		wait := fs.Int("wait", 0, "seconds to wait")
@@ -810,3 +844,102 @@ func hooksCmd(lay paths.Layout, args []string) error {
 }
 
 var _ = io.Discard
+
+// routingCmd shows or changes the routing policy.
+func routingCmd(lay paths.Layout, args []string) error {
+	cl := client(lay)
+	var out json.RawMessage
+	switch {
+	case len(args) == 0 || args[0] == "show":
+		if err := cl.Do(ctx(), "GET", "/v1/routing", nil, &out); err != nil {
+			return err
+		}
+	case args[0] == "reset":
+		if err := cl.Do(ctx(), "POST", "/v1/routing/reset", nil, &out); err != nil {
+			return err
+		}
+	case args[0] == "set" && len(args) > 1:
+		patch, err := routingPatch(args[1:])
+		if err != nil {
+			return err
+		}
+		if err := cl.Do(ctx(), "POST", "/v1/routing", json.RawMessage(patch), &out); err != nil {
+			return err
+		}
+	default:
+		return errors.New("usage: anet-inbox routing [show | set KEY=VALUE... | reset]")
+	}
+	var pretty any
+	json.Unmarshal(out, &pretty)
+	b, _ := json.MarshalIndent(pretty, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}
+
+// routingPatch turns KEY=VALUE pairs (dotted keys) into a JSON merge patch.
+// A value that is JSON (true, 10, null, a list) is taken as such; anything
+// else is a string.
+func routingPatch(pairs []string) ([]byte, error) {
+	root := map[string]any{}
+	for _, p := range pairs {
+		k, v, ok := strings.Cut(p, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("%q is not KEY=VALUE", p)
+		}
+		var val any
+		if json.Unmarshal([]byte(v), &val) != nil {
+			val = v
+		}
+		keys := strings.Split(k, ".")
+		m := root
+		for _, key := range keys[:len(keys)-1] {
+			next, ok := m[key].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				m[key] = next
+			}
+			m = next
+		}
+		m[keys[len(keys)-1]] = val
+	}
+	return json.Marshal(root)
+}
+
+// grantsCmd lists or revokes the owner's grants.
+func grantsCmd(lay paths.Layout, args []string) error {
+	cl := client(lay)
+	if len(args) >= 1 && args[0] == "revoke" {
+		if len(args) < 2 {
+			return errors.New("usage: anet-inbox grants revoke ID")
+		}
+		return cl.Do(ctx(), "POST", "/v1/grants/revoke", map[string]string{"id": args[1]}, nil)
+	}
+	fs := flag.NewFlagSet("grants", flag.ExitOnError)
+	all := fs.Bool("all", false, "include grants that have ended")
+	fs.Parse(args)
+	path := "/v1/grants"
+	if *all {
+		path += "?all=1"
+	}
+	var r struct {
+		Grants []store.Grant `json:"grants"`
+	}
+	if err := cl.Do(ctx(), "GET", path, nil, &r); err != nil {
+		return err
+	}
+	for _, g := range r.Grants {
+		until := "for task " + g.TaskID
+		if g.Scope == contract.ScopeTimed {
+			until = "until " + time.Unix(g.Until, 0).Format("2006-01-02 15:04")
+		}
+		state := ""
+		if g.Revoked > 0 {
+			state = "  (revoked)"
+		}
+		fmt.Printf("%-22s %-8s risk <= %d  %-22s %-24s by %s%s\n", g.ID, g.Category, g.MaxRisk, until, g.Thread, g.ByName, state)
+	}
+	if len(r.Grants) == 0 {
+		fmt.Println("No grants.")
+	}
+	return nil
+}

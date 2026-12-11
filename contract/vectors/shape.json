@@ -135,7 +135,7 @@
        "card": null,
        "phone": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","from":"Card B008","host":"ink-linux","started":1796800000},"status":{"state":"running","ev":"started"}},
        "desktop": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","from":"Card B008","host":"ink-linux","started":1796800000},"status":{"state":"running","ev":"started"}},
-       "member-1.0": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","status":{"state":"running","ev":"started"}}
+       "member-1.0": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","status":{"state":"running"}}
      }},
     {"name": "status: milestone",
      "message": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client before the release build","n":3,"of":5,"ev":"milestone","pct":60}},
@@ -143,7 +143,7 @@
        "card": null,
        "phone": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5,"ev":"milestone","pct":60}},
        "desktop": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5,"ev":"milestone","pct":60}},
-       "member-1.0": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5,"ev":"milestone","pct":60}}
+       "member-1.0": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5}}
      }},
     {"name": "result: done",
      "message": {"id":"r-1","kind":"result","at":1796800900,"text":"Version **0.6.0** is set in `version.h`.\n\n- 21 host tests passed\n- The firmware builds without warnings\n- The release notes list the card budget, quiet hours and the new request forms","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"result":{"state":"done"}},

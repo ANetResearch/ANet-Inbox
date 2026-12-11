@@ -2,19 +2,15 @@ package core
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
 // QueryArgs are the arguments of inbox.query/1.
-type QueryArgs struct {
-	Op     string `json:"op"`               // agents, pending, messages, get, devices
-	Thread string `json:"thread,omitempty"` // messages
-	Before int64  `json:"before,omitempty"` // messages: received before this time (0: the newest)
-	Limit  int    `json:"limit,omitempty"`  // messages: at most 50
-	ID     string `json:"id,omitempty"`     // get
-}
+type QueryArgs = contract.Query
 
 // AgentInfo is one entry of op "agents": a thread and what is happening in it.
 type AgentInfo struct {
@@ -47,11 +43,21 @@ func (c *Core) Query(caller string, q QueryArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if owner && q.Op == "hello" {
+		c.st.TouchDevice(caller)
+		return c.hello(d, q)
+	}
 	if !owner || d.Kind == contract.DeviceRegistrar {
 		return nil, fail(contract.ReasonNotOwner, "only the owner's devices may query")
 	}
 	c.st.TouchDevice(caller)
 	switch q.Op {
+	case "tasks":
+		return c.queryTasks(q)
+	case "task":
+		return c.queryTask(q.ID)
+	case "sync":
+		return c.sync(d, q.Since)
 	case "agents":
 		threads, err := c.st.Threads(50)
 		if err != nil {
@@ -135,4 +141,207 @@ func (c *Core) Query(caller string, q QueryArgs) (any, error) {
 		return map[string]any{"devices": out}, nil
 	}
 	return nil, fail("bad_op", "unknown op %q", q.Op)
+}
+
+// Hello is the answer to op hello: what the Inbox implements, and what it
+// now records for the device.
+type Hello struct {
+	Inbox  InboxInfo    `json:"inbox"`
+	Device store.Device `json:"device"`
+	Time   int64        `json:"time"`
+}
+
+// InboxInfo describes an Inbox to its devices.
+type InboxInfo struct {
+	AID      string   `json:"aid"`
+	Name     string   `json:"name"`
+	Version  string   `json:"version"`
+	Contract string   `json:"contract"`
+	Features []string `json:"features"`
+}
+
+// hello records what a device declares: its contract version, features
+// (replacing the declared set, limited to those of the contract), limits
+// and name; the highest risk it may allow can only be lowered. A registrar
+// declares for the devices it registered.
+func (c *Core) hello(caller store.Device, q contract.Query) (any, error) {
+	d := caller
+	if q.AID != "" && q.AID != caller.AID {
+		t, ok, err := c.st.Device(q.AID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || caller.Kind != contract.DeviceRegistrar || t.Via != caller.AID {
+			return nil, fail(contract.ReasonNotOwner, "a device declares for itself, a registrar for the devices it registered")
+		}
+		d = t
+	}
+	version := d.Contract
+	if q.Contract != "" {
+		if !contract.ValidToken(q.Contract, 8) || !strings.HasPrefix(q.Contract, "1.") {
+			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0, 1.1)")
+		}
+		version = q.Contract
+	}
+	features := d.Features
+	if q.Features != nil {
+		features = []string{}
+		for _, f := range q.Features {
+			if slices.Contains(contract.DeviceFeatures, f) && !slices.Contains(features, f) {
+				features = append(features, f)
+			}
+		}
+	}
+	lim := d.Limits
+	maxRisk := d.MaxRisk
+	if q.Limits != nil {
+		l := *q.Limits
+		def := contract.DefaultLimits(d.Kind)
+		if l.Text <= 0 || l.Text > def.Text*8 || l.Detail < 0 || l.Detail > 1<<20 {
+			return nil, fail("bad_limits", "limits out of range")
+		}
+		lim = l
+		maxRisk = min(maxRisk, max(l.MaxRisk, 0))
+	}
+	name := contract.Clip(strings.TrimSpace(q.Name), contract.MaxNameBytes)
+	if err := c.st.Declare(d.AID, version, features, lim, maxRisk, name); err != nil {
+		return nil, err
+	}
+	c.st.Audit(d.AID, "device_hello", map[string]any{"contract": version, "features": features, "by": caller.AID})
+	d, _, _ = c.st.Device(d.AID)
+	return Hello{Inbox: InboxInfo{AID: c.self, Name: c.cfg.Name, Version: c.Version, Contract: contract.Version, Features: contract.InboxFeatures},
+		Device: d, Time: now()}, nil
+}
+
+// TaskInfo is a task as the owner's devices see it.
+type TaskInfo struct {
+	ID       string           `json:"id"`
+	Thread   string           `json:"thread"`
+	Title    string           `json:"title"`
+	Text     string           `json:"text,omitempty"`
+	State    string           `json:"state"` // open, claimed, done, failed, cancelled
+	App      string           `json:"app,omitempty"`
+	Agent    string           `json:"agent,omitempty"`
+	From     string           `json:"from,omitempty"`
+	After    string           `json:"after,omitempty"`
+	Created  int64            `json:"created"`
+	Updated  int64            `json:"updated"`
+	Progress *contract.Status `json:"progress,omitempty"`
+	Result   string           `json:"result,omitempty"`
+	Waiting  []string         `json:"waiting,omitempty"` // the open requests of the task
+}
+
+func (c *Core) taskInfo(t store.Task) TaskInfo {
+	ti := TaskInfo{ID: t.ID, Thread: t.Thread, Title: c.titleOf(t), State: t.State, App: t.App, Agent: t.Agent, From: t.Origin,
+		After: t.After, Created: t.Created, Updated: t.Updated, Progress: t.Progress, Result: t.Result}
+	if t.Text != ti.Title {
+		ti.Text = t.Text
+	}
+	if asks, err := c.st.TaskAsks(t.ID); err == nil {
+		for _, a := range asks {
+			if a.State == "waiting" {
+				ti.Waiting = append(ti.Waiting, a.Msg.ID)
+			}
+		}
+	}
+	return ti
+}
+
+// Tasks lists the tasks the owner sees (not provisional ones): state open
+// (not ended, the default), ended or all; updated at or after since.
+func (c *Core) Tasks(state string, since int64, limit int) ([]TaskInfo, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 50
+	}
+	switch state {
+	case "", "open", "ended", "all":
+	default:
+		return nil, fail("bad_state", "state is open, ended or all")
+	}
+	ts, err := c.st.Tasks(store.TaskFilter{State: state, Since: since, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	out := []TaskInfo{}
+	for _, t := range ts {
+		out = append(out, c.taskInfo(t))
+	}
+	return out, nil
+}
+
+func (c *Core) queryTasks(q contract.Query) (any, error) {
+	ts, err := c.Tasks(q.State, q.Since, q.Limit)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"tasks": ts}, nil
+}
+
+// TaskDetail is a task with its messages, requests and the owner's texts.
+type TaskDetail struct {
+	Task     TaskInfo           `json:"task"`
+	Messages []store.Message    `json:"messages"` // oldest first
+	Asks     []contract.Message `json:"asks"`
+	Inputs   []store.Input      `json:"inputs"`
+}
+
+// Task returns a task with what belongs to it, within the size of a query
+// answer: the oldest messages give way first.
+func (c *Core) Task(id string) (TaskDetail, error) {
+	t, ok, err := c.st.Task(id)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	if !ok || t.Provisional {
+		return TaskDetail{}, fail(contract.ReasonUnknown, "no task %s", id)
+	}
+	ms, err := c.st.TaskMessages(id, 50)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	td := TaskDetail{Task: c.taskInfo(t), Messages: ms, Asks: []contract.Message{}}
+	if td.Messages == nil {
+		td.Messages = []store.Message{}
+	}
+	if asks, err := c.st.TaskAsks(id); err == nil {
+		for _, a := range asks {
+			td.Asks = append(td.Asks, a.Msg)
+		}
+	}
+	td.Inputs, _ = c.st.Inputs(id)
+	if td.Inputs == nil {
+		td.Inputs = []store.Input{}
+	}
+	for len(td.Messages) > 0 {
+		if b, _ := json.Marshal(td); len(b) <= maxQueryReply {
+			break
+		}
+		td.Messages = td.Messages[1:]
+	}
+	return td, nil
+}
+
+func (c *Core) queryTask(id string) (any, error) { return c.Task(id) }
+
+// SyncReply is the answer to op sync: the messages queued for the device
+// after the cursor, in order, and the cursor to send next.
+type SyncReply struct {
+	Messages []json.RawMessage `json:"messages"`
+	Cursor   int64             `json:"cursor"`
+	More     bool              `json:"more"`
+}
+
+// sync gives a device the messages queued for it. A device that fetches
+// its messages (feature pull) acknowledges, with the cursor it sends, all
+// it received before; the others read what was queued for them.
+func (c *Core) sync(d store.Device, since int64) (any, error) {
+	ds, cursor, more, err := c.st.Sync(d.AID, d.Has(contract.FeatPull), since, maxQueryReply-4096)
+	if err != nil {
+		return nil, err
+	}
+	out := SyncReply{Messages: []json.RawMessage{}, Cursor: cursor, More: more}
+	for _, x := range ds {
+		out.Messages = append(out.Messages, json.RawMessage(x.Body))
+	}
+	return out, nil
 }

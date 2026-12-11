@@ -283,23 +283,241 @@ func Handler(c *core.Core) http.Handler {
 		}
 		reply(w, map[string]any{"ok": true})
 	})
+
+	// An upstream's inbox.query/1, for a desktop application that shows
+	// that Inbox's tasks.
+	mux.HandleFunc("POST /v1/upstreams/{aid}/query", func(w http.ResponseWriter, r *http.Request) {
+		var q contract.Query
+		if !decode(w, r, &q) {
+			return
+		}
+		out, err := c.QueryUpstream(r.Context(), r.PathValue("aid"), q)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(out)
+	})
+
+	agentRoutes(mux, c)
+	ownerRoutes(mux, c)
 	return mux
 }
 
-// AskResult is how the local interface reports an ask.
+// agentRoutes are the agent side of contract 1.1: tasks an agent declares,
+// their status and texts, and what the owner sends them.
+func agentRoutes(mux *http.ServeMux, c *core.Core) {
+	mux.HandleFunc("POST /v1/agent/tasks", func(w http.ResponseWriter, r *http.Request) {
+		var req core.TaskRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		t, fresh, err := c.StartTask(req)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": t.ID, "fresh": fresh, "state": t.State, "provisional": t.Provisional})
+	})
+
+	mux.HandleFunc("POST /v1/agent/tasks/{id}/status", func(w http.ResponseWriter, r *http.Request) {
+		var st contract.Status
+		if !decode(w, r, &st) {
+			return
+		}
+		if err := c.TaskStatus(r.PathValue("id"), st); err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("POST /v1/agent/tasks/{id}/say", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Text string `json:"text"`
+			Pri  *int   `json:"pri,omitempty"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		id, err := c.Say(r.PathValue("id"), req.Text, req.Pri)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id})
+	})
+
+	mux.HandleFunc("POST /v1/agent/tasks/{id}/finish", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ State, Text, Agent string }
+		if !decode(w, r, &req) {
+			return
+		}
+		if err := c.Finish(r.PathValue("id"), req.State, req.Text, req.Agent); err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"ok": true})
+	})
+
+	// ?wait=<s>: wait for the owner's text or the end of the task.
+	mux.HandleFunc("GET /v1/agent/tasks/{id}/inbound", func(w http.ResponseWriter, r *http.Request) {
+		in, err := c.WaitInbound(r.Context(), r.PathValue("id"), min(waitParam(r), 600*time.Second))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, in)
+	})
+
+	mux.HandleFunc("POST /v1/turns", func(w http.ResponseWriter, r *http.Request) {
+		var tr core.Turn
+		if !decode(w, r, &tr) {
+			return
+		}
+		t, err := c.TurnEvent(tr)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"task": t.ID, "state": t.State, "provisional": t.Provisional})
+	})
+
+	mux.HandleFunc("POST /v1/presence", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Present bool `json:"present"`
+			TTL     int  `json:"ttl_s"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		c.ReportPresence(req.Present, req.TTL)
+		reply(w, map[string]any{"present": c.Present()})
+	})
+}
+
+// ownerRoutes serve the owner's applications on this machine: the tasks,
+// the routing policy and the grants.
+func ownerRoutes(mux *http.ServeMux, c *core.Core) {
+	mux.HandleFunc("GET /v1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		ts, err := c.Tasks(q.Get("state"), since, limit)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"tasks": ts})
+	})
+
+	mux.HandleFunc("GET /v1/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		td, err := c.Task(r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, td)
+	})
+
+	mux.HandleFunc("POST /v1/tasks/{id}/message", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Text string `json:"text"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		id, state, err := c.SendToTask(r.PathValue("id"), req.Text)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id, "task": state})
+	})
+
+	mux.HandleFunc("POST /v1/tasks/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if err := c.CancelTask(r.PathValue("id"), ""); err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("GET /v1/routing", func(w http.ResponseWriter, r *http.Request) { reply(w, c.Policy()) })
+
+	// The body is a JSON merge patch of the policy: objects merge, null
+	// restores a default.
+	mux.HandleFunc("POST /v1/routing", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		p, err := c.PatchPolicy(body)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, p)
+	})
+
+	mux.HandleFunc("POST /v1/routing/reset", func(w http.ResponseWriter, r *http.Request) {
+		p, err := c.ResetPolicy()
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, p)
+	})
+
+	mux.HandleFunc("GET /v1/grants", func(w http.ResponseWriter, r *http.Request) {
+		gs, err := c.Grants(r.URL.Query().Get("all") == "1")
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"grants": gs})
+	})
+
+	mux.HandleFunc("POST /v1/grants/revoke", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		if err := c.RevokeGrant(req.ID); err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"ok": true})
+	})
+}
+
+// AskResult is how the local interface reports an ask. Choices, Values,
+// Via and Grant are those of contract 1.1: Values gives the answer to a
+// question-like request as one list per question (the labels chosen, or
+// the free text).
 type AskResult struct {
-	ID      string `json:"id"`
-	State   string `json:"state"` // waiting, allowed, denied, chosen, expired, cancelled
-	Choice  *int   `json:"choice,omitempty"`
-	Option  string `json:"option,omitempty"`
-	Scope   string `json:"scope,omitempty"`
-	By      string `json:"by,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Expires int64  `json:"expires"`
+	ID      string     `json:"id"`
+	State   string     `json:"state"` // waiting, allowed, denied, chosen, expired, cancelled
+	Choice  *int       `json:"choice,omitempty"`
+	Option  string     `json:"option,omitempty"`
+	Scope   string     `json:"scope,omitempty"`
+	By      string     `json:"by,omitempty"`
+	Text    string     `json:"text,omitempty"`
+	Expires int64      `json:"expires"`
+	Choices []int      `json:"choices,omitempty"`
+	Values  [][]string `json:"values,omitempty"`
+	Via     string     `json:"via,omitempty"`
+	Grant   string     `json:"grant,omitempty"` // the grant that allowed it without asking
+	Until   int64      `json:"until,omitempty"`
 }
 
 func AskView(a store.Ask) AskResult {
-	r := AskResult{ID: a.Msg.ID, State: a.State, Choice: a.Choice, Scope: a.Scope, By: a.ByName, Text: a.AnswerText}
+	r := AskResult{ID: a.Msg.ID, State: a.State, Choice: a.Choice, Scope: a.Scope, By: a.ByName, Text: a.AnswerText,
+		Choices: a.Choices, Values: core.AnswerValues(a), Via: a.Via, Grant: a.Grant, Until: a.Until}
 	if a.Msg.Ask != nil {
 		r.Expires = a.Msg.Ask.Expires
 		if a.Choice != nil && *a.Choice < len(a.Msg.Ask.Options) {

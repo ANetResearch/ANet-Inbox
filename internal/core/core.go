@@ -356,6 +356,13 @@ type AskRequest struct {
 	Headless bool     `json:"headless,omitempty"`
 	App      string   `json:"app,omitempty"`     // the agent's application; default from the task or the source
 	Present  bool     `json:"present,omitempty"` // the caller saw the owner at this computer
+
+	// Contract 1.1 forms.
+	Form      string              `json:"form,omitempty"` // confirm, plan, question, multi, questions, elicitation
+	Free      int                 `json:"free,omitempty"`
+	Multi     *contract.Range     `json:"multi,omitempty"`
+	Questions []contract.Question `json:"questions,omitempty"`
+	Default   *int                `json:"default,omitempty"`
 }
 
 // appOf names the application of a request's source.
@@ -372,9 +379,13 @@ func appOf(source string) string {
 	return ""
 }
 
-// CreateAsk stores an ask and sends it to every device. It fails with
-// no_surface when no device in the group can answer it.
+// CreateAsk stores an ask and sends it to the devices the routing policy
+// names. A plain approval that a grant of the owner covers is allowed at
+// once, without asking. It fails with no_surface when no device in the
+// group can answer it, and with owner_present when the policy sends such
+// requests only while the owner is away.
 func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
+	c.shapeForm(&r)
 	if r.Type == "" {
 		r.Type = contract.AskApproval
 	}
@@ -387,7 +398,11 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	}
 	ttl = min(ttl, contract.MaxTTL)
 	a := &contract.Ask{Type: r.Type, Risk: r.Risk, Kind: r.Kind, Category: r.Category, Expires: now() + int64(ttl),
-		Options: r.Options, Scopes: r.Scopes, Reason: r.Reason, Detail: r.Detail, Preview: r.Preview}
+		Options: r.Options, Scopes: r.Scopes, Reason: r.Reason, Detail: r.Detail, Preview: r.Preview,
+		Form: r.Form, Free: r.Free, Multi: r.Multi, Questions: r.Questions, Default: r.Default}
+	if contract.ValidToken(r.Source, 32) {
+		a.Src = r.Source
+	}
 	if r.Type == contract.AskApproval && len(a.Options) == 0 {
 		a.Options = []string{c.t("Allow once", "允许一次"), c.t("Deny", "拒绝")}
 	}
@@ -401,14 +416,23 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 		a.Scopes = []string{contract.ScopeOnce}
 	}
 	pri := contract.PriUrgent
-	m := contract.Message{ID: contract.NewID("a-"), Kind: contract.KindAsk, At: now(), Text: r.Text, ReplyTo: r.TaskID,
-		Thread: c.thread(r.Thread), Agent: c.agent(r.Agent), Pri: &pri, Ask: a}
-	if err := contract.Validate(&m); err != nil {
-		return store.Ask{}, err
-	}
 	var task store.Task
 	if r.TaskID != "" {
 		task, _, _ = c.st.Task(r.TaskID)
+	}
+	m := contract.Message{ID: contract.NewID("a-"), Kind: contract.KindAsk, At: now(), Text: r.Text, ReplyTo: r.TaskID,
+		Thread: c.thread(r.Thread), Agent: c.agent(r.Agent), Pri: &pri, Ask: a}
+	if task.ID != "" {
+		m.Task = c.taskObject(task)
+	}
+	if err := contract.CheckAsk(a); err != nil {
+		return store.Ask{}, err
+	}
+	if err := contract.Validate(&m); err != nil {
+		return store.Ask{}, err
+	}
+	if g, ok := c.grantFor(a, r.TaskID, m.Thread); ok {
+		return c.granted(m, r, g)
 	}
 	app := r.App
 	if app == "" {
@@ -455,6 +479,23 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 		c.TaskStatus(task.ID, contract.Status{State: "waiting", Ev: contract.EvWaiting, Ask: m.ID})
 	}
 	return rec, nil
+}
+
+// granted records a request that a grant of the owner allows.
+func (c *Core) granted(m contract.Message, r AskRequest, g store.Grant) (store.Ask, error) {
+	rec := store.Ask{Msg: m, TaskID: r.TaskID, State: "waiting", Source: r.Source}
+	if err := c.st.PutAsk(rec); err != nil {
+		return rec, err
+	}
+	allow := 0
+	dec, _, err := c.st.DecideAsk(m.ID, store.Decision{State: "allowed", Choice: &allow, Scope: g.Scope, Until: g.Until,
+		ByAID: g.ByAID, ByName: g.ByName, Grant: g.ID})
+	if err != nil {
+		return rec, err
+	}
+	c.st.Audit(m.ID, "ask_granted", map[string]any{"grant": g.ID, "risk": m.Ask.Risk, "category": m.Ask.Category, "source": r.Source})
+	c.logf("ask %s allowed by grant %s", m.ID, g.ID)
+	return dec, nil
 }
 
 // answerable counts the devices that receive a request as one they can
@@ -592,50 +633,21 @@ func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 		ack.Reason = contract.ReasonExpired
 		return ack
 	}
-	if m.Answer.Choice == nil {
-		ack.Reason = contract.ReasonBadChoice
-		return ack
-	}
-	choice := *m.Answer.Choice
-	if choice < 0 || choice >= len(ask.Options) {
-		ack.Reason = contract.ReasonBadChoice
-		return ack
-	}
-	scope := m.Answer.Scope
-	if scope == "" {
-		scope = contract.ScopeOnce
-	}
 	lim := limitsOf(d)
-	if choice != ask.Deny {
-		risk := ask.Risk
-		if contract.HighRisk(ask) {
-			risk = 2
+	v, reason := contract.Judge(ask, m.Answer, contract.Surface{MaxRisk: lim.MaxRisk, Details: lim.Detail > 0}, now())
+	if reason != "" {
+		ack.Reason = reason
+		if reason == contract.ReasonNeedsHold || reason == contract.ReasonRemoteSurface {
+			c.st.Audit(a.Msg.ID, "answer_refused", map[string]any{"by": d.AID, "reason": reason, "risk": ask.Risk, "max_risk": lim.MaxRisk, "via": m.Answer.Via})
 		}
-		if risk > lim.MaxRisk || (contract.HighRisk(ask) && !m.Answer.Hold) {
-			ack.Reason = contract.ReasonNeedsHold
-			c.st.Audit(a.Msg.ID, "answer_refused", map[string]any{"by": d.AID, "reason": ack.Reason, "risk": risk, "max_risk": lim.MaxRisk})
-			return ack
-		}
-		allowed := contract.ScopesOf(ask)
-		if lim.Detail == 0 {
-			allowed = []string{contract.ScopeOnce}
-		}
-		if !slices.Contains(allowed, scope) || (scope == contract.ScopeTimed && (m.Answer.Auth != "device" || m.Answer.Until <= now() || m.Answer.Until > now()+contract.MaxTTL)) {
-			ack.Reason = contract.ReasonScopeNotAllowed
-			return ack
-		}
-	} else {
-		scope = ""
+		return ack
 	}
-	state := "chosen"
-	if ask.Type == contract.AskApproval {
-		state = "allowed"
-		if choice == ask.Deny {
-			state = "denied"
-		}
+	via := m.Answer.Via
+	if via == "" && d.Kind == contract.DeviceCard {
+		via = contract.ViaCard
 	}
-	dec, won, err := c.st.DecideAsk(a.Msg.ID, store.Decision{State: state, Choice: &choice, Scope: scope, Until: m.Answer.Until,
-		ByAID: d.AID, ByName: d.Name, Text: m.Answer.Text})
+	dec, won, err := c.st.DecideAsk(a.Msg.ID, store.Decision{State: v.State, Choice: v.Choice, Scope: v.Scope, Until: v.Until,
+		ByAID: d.AID, ByName: d.Name, Text: v.Text, Choices: v.Choices, Values: v.Values, Via: via})
 	if err != nil {
 		ack.Reason = "internal"
 		return ack
@@ -644,11 +656,16 @@ func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 		ack.Reason, ack.By, ack.Choice = contract.ReasonClosed, dec.ByName, dec.Choice
 		return ack
 	}
-	c.st.Audit(a.Msg.ID, "ask_decided", map[string]any{"by": d.AID, "state": state, "choice": choice, "scope": scope})
+	state, choice, scope := v.State, v.Choice, v.Scope
+	if a2, ok, _ := c.st.Ask(a.Msg.ID); ok {
+		dec = a2
+	}
+	c.putGrant(dec, d)
+	c.st.Audit(a.Msg.ID, "ask_decided", map[string]any{"by": d.AID, "state": state, "choice": choice, "choices": v.Choices, "scope": scope, "via": via})
 	c.logf("ask %s %s by %s", a.Msg.ID, state, d.Name)
-	c.closeAsk(dec, contract.CloseAnswered, d.Name, &choice)
+	c.closeAsk(dec, contract.CloseAnswered, d.Name, choice)
 	ack.Accepted = boolp(true)
-	ack.Choice = &choice
+	ack.Choice = choice
 	ack.By = d.Name
 	return ack
 }
@@ -703,7 +720,7 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 		ack = c.answer(d, m)
 	case contract.KindTask:
 		if m.Task != nil && m.Task.Op == "cancel" {
-			if err := c.st.SetTaskState(m.ReplyTo, "cancelled", ""); err != nil {
+			if err := c.CancelTask(m.ReplyTo, d.Name); err != nil {
 				ack.Task, ack.Reason = "refused", contract.ReasonUnknown
 			} else {
 				ack.Task = "cancelled"

@@ -62,7 +62,8 @@ func (t Texts) ResultLabel(state string) string {
 //     reach receivers without multi or question as single choices with the
 //     same options, so that an answer's index means the same option;
 //   - close only to receivers with ask, status only to receivers with
-//     status, a result as a notice to receivers without result;
+//     status (its event, percentage and request only to 1.1 receivers), a
+//     result as a notice to receivers without result;
 //   - the task object only to receivers with task;
 //   - plain text for cards.
 func Shape(m Message, r Receiver, tx Texts) (Message, bool) {
@@ -103,6 +104,11 @@ func Shape(m Message, r Receiver, tx Texts) (Message, bool) {
 	case KindStatus:
 		if !r.Has(FeatStatus) || m.Status == nil {
 			return Message{}, false
+		}
+		if !AtLeast(r.Contract, "1.1") {
+			st := *m.Status
+			st.Ev, st.Pct, st.Ask = "", nil, ""
+			out.Status = &st
 		}
 	}
 	if out.Task != nil && out.Kind != KindTask && !r.Has(FeatTask) {

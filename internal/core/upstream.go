@@ -208,12 +208,22 @@ func (c *Core) Panel() (Panel, error) {
 	return p, nil
 }
 
-// PanelAnswer is the owner's answer given in the panel.
+// PanelAnswer is the owner's answer given in the panel (ANet Local's menu
+// bar, ANet One). Choice, Hold, Inbox and ID are those of 1.0; the other
+// fields answer the forms of 1.1. Via names the surface (default panel;
+// ANet One's mobile remote control is remote-control).
 type PanelAnswer struct {
-	ID     string `json:"id"`
-	Inbox  string `json:"inbox"` // "" for this Inbox's own request
-	Choice int    `json:"choice"`
-	Hold   bool   `json:"hold"` // the owner pressed and held (required to allow a high-risk request)
+	ID      string     `json:"id"`
+	Inbox   string     `json:"inbox"` // "" for this Inbox's own request
+	Choice  *int       `json:"choice,omitempty"`
+	Hold    bool       `json:"hold"` // the owner pressed and held (required to allow a high-risk request)
+	Choices []int      `json:"choices,omitempty"`
+	Values  [][]string `json:"values,omitempty"`
+	Text    string     `json:"text,omitempty"`
+	Scope   string     `json:"scope,omitempty"`
+	Until   int64      `json:"until,omitempty"`
+	Auth    string     `json:"auth,omitempty"`
+	Via     string     `json:"via,omitempty"`
 }
 
 // thisComputer is the device the panel answers as, for this Inbox's own
@@ -228,9 +238,17 @@ func (c *Core) thisComputer() store.Device {
 // upstream's, the answer is sent and the panel shows the outcome when the
 // upstream acknowledges it.
 func (c *Core) AnswerFromPanel(a PanelAnswer) (contract.Ack, error) {
-	choice := a.Choice
+	via := a.Via
+	if via == "" {
+		via = contract.ViaPanel
+	}
+	scope := a.Scope
+	if scope == "" {
+		scope = contract.ScopeOnce
+	}
 	m := contract.Message{ID: contract.NewID("p-"), Kind: contract.KindAnswer, At: now(), ReplyTo: a.ID,
-		Answer: &contract.Answer{Choice: &choice, Scope: contract.ScopeOnce, Hold: a.Hold}}
+		Answer: &contract.Answer{Choice: a.Choice, Scope: scope, Until: a.Until, Auth: a.Auth, Hold: a.Hold, Text: a.Text,
+			Choices: a.Choices, Values: a.Values, Via: via}}
 	if err := contract.Validate(&m); err != nil {
 		return contract.Ack{}, err
 	}
@@ -254,8 +272,11 @@ func (c *Core) AnswerFromPanel(a PanelAnswer) (contract.Ack, error) {
 		c.bumpPanel()
 		return contract.Ack{}, fail(contract.ReasonExpired, "the request has expired")
 	}
-	if choice < 0 || choice >= len(r.Msg.Ask.Options) {
-		return contract.Ack{}, fail(contract.ReasonBadChoice, "no option %d", choice)
+	if a.Choice != nil && (*a.Choice < 0 || *a.Choice >= len(r.Msg.Ask.Options)) {
+		return contract.Ack{}, fail(contract.ReasonBadChoice, "no option %d", *a.Choice)
+	}
+	if a.Choice == nil && len(a.Choices) == 0 && len(a.Values) == 0 && a.Text == "" {
+		return contract.Ack{}, fail(contract.ReasonBadChoice, "the answer chooses nothing")
 	}
 	body, _ := json.Marshal(m)
 	if err := c.st.Enqueue(store.Delivery{Device: a.Inbox, MsgID: m.ID, Kind: contract.KindAnswer, Ref: a.ID, Body: body}); err != nil {
@@ -327,4 +348,38 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 	c.st.SetRemote(d.Device, d.Ref, state, string(observed))
 	c.logf("answer to %s at the Inbox %s: %s %s", d.Ref, short(d.Device), state, ack.Reason)
 	c.bumpPanel()
+}
+
+// QueryUpstream asks an Inbox whose device group this machine belongs to
+// (inbox.query/1), for a desktop application that shows that Inbox's
+// tasks. It waits up to 20 seconds for the answer.
+func (c *Core) QueryUpstream(ctx context.Context, aid string, q contract.Query) (json.RawMessage, error) {
+	if _, ok, err := c.st.Upstream(aid); err != nil || !ok {
+		return nil, fail(contract.ReasonUnknown, "no Inbox %s among this machine's upstreams", aid)
+	}
+	if q.Op == "" {
+		return nil, fail("bad_op", "op is required")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	task, err := c.node.Invoke(ctx, aid, contract.CapQuery, q, nil, contract.NewID("q-"))
+	for err == nil && !task.Terminal() {
+		select {
+		case <-ctx.Done():
+			return nil, fail("timeout", "the Inbox did not answer in time")
+		case <-time.After(250 * time.Millisecond):
+		}
+		task, err = c.node.Get(ctx, aid, task.ID)
+	}
+	if err != nil {
+		return nil, fail("unreachable", "%v", err)
+	}
+	if task.State != "completed" {
+		reason := task.Reason
+		if reason == "" {
+			reason = task.State
+		}
+		return nil, fail("refused", "%s", reason)
+	}
+	return task.Observed, nil
 }

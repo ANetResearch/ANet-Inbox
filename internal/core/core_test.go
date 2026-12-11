@@ -143,11 +143,11 @@ func TestPanelAnswersOwnAsk(t *testing.T) {
 		t.Fatalf("panel asks %+v, want the high-risk one first", p.Asks)
 	}
 	// Allowing a high-risk request needs a press and hold.
-	ack, _ := c.AnswerFromPanel(PanelAnswer{ID: high.Msg.ID, Choice: 0})
+	ack, _ := c.AnswerFromPanel(PanelAnswer{ID: high.Msg.ID, Choice: ptr(0)})
 	if *ack.Accepted || ack.Reason != contract.ReasonNeedsHold {
 		t.Fatalf("ack %+v, want needs_hold", ack)
 	}
-	ack, _ = c.AnswerFromPanel(PanelAnswer{ID: high.Msg.ID, Choice: 0, Hold: true})
+	ack, _ = c.AnswerFromPanel(PanelAnswer{ID: high.Msg.ID, Choice: ptr(0), Hold: true})
 	if !*ack.Accepted || ack.By != "Test" {
 		t.Fatalf("ack %+v, want accepted by this computer", ack)
 	}
@@ -157,7 +157,7 @@ func TestPanelAnswersOwnAsk(t *testing.T) {
 	if *ack.Accepted || ack.Reason != contract.ReasonClosed || ack.By != "Test" {
 		t.Fatalf("second answer %+v, want closed by Test", ack)
 	}
-	ack, _ = c.AnswerFromPanel(PanelAnswer{ID: low.Msg.ID, Choice: 1})
+	ack, _ = c.AnswerFromPanel(PanelAnswer{ID: low.Msg.ID, Choice: ptr(1)})
 	if !*ack.Accepted {
 		t.Fatalf("deny refused: %+v", ack)
 	}
@@ -192,10 +192,10 @@ func TestUpstreamAsk(t *testing.T) {
 	if len(p.Recent) != 1 || p.Recent[0].Msg.Text != "Done." {
 		t.Fatalf("recent %+v", p.Recent)
 	}
-	if _, err := c.AnswerFromPanel(PanelAnswer{ID: "a-up1", Inbox: upAID, Choice: 5}); err == nil {
+	if _, err := c.AnswerFromPanel(PanelAnswer{ID: "a-up1", Inbox: upAID, Choice: ptr(5)}); err == nil {
 		t.Fatal("a bad choice was accepted")
 	}
-	if _, err := c.AnswerFromPanel(PanelAnswer{ID: "a-up1", Inbox: upAID, Choice: 0}); err != nil {
+	if _, err := c.AnswerFromPanel(PanelAnswer{ID: "a-up1", Inbox: upAID, Choice: ptr(0)}); err != nil {
 		t.Fatal(err)
 	}
 	due, _ := c.st.DueDeliveries(now()+1, 10)
@@ -207,7 +207,7 @@ func TestUpstreamAsk(t *testing.T) {
 	if sent.ReplyTo != "a-up1" || sent.Answer == nil || *sent.Answer.Choice != 0 {
 		t.Fatalf("sent %+v", sent)
 	}
-	if _, err := c.AnswerFromPanel(PanelAnswer{ID: "a-up1", Inbox: upAID, Choice: 0}); err == nil {
+	if _, err := c.AnswerFromPanel(PanelAnswer{ID: "a-up1", Inbox: upAID, Choice: ptr(0)}); err == nil {
 		t.Fatal("answered twice")
 	}
 	// The upstream accepts it.

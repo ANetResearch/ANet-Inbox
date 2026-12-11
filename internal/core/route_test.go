@@ -157,7 +157,8 @@ func TestDeviceTaskOnTheCardThatSentIt(t *testing.T) {
 	if other := outbox(t, c, card2AID); len(other) != 0 {
 		t.Fatalf("the other card was told of the start: %s", kinds(other))
 	}
-	if mac := outbox(t, c, macAID); kinds(mac) != "status:started" {
+	// The 1.0 member receives the status without the event of 1.1.
+	if mac := outbox(t, c, macAID); kinds(mac) != "status" || mac[0].Msg.Status.State != "running" {
 		t.Fatalf("member: %s", kinds(mac))
 	}
 	if err := c.Finish(task.ID, "done", "21 tests passed.", "Scheduler"); err != nil {
@@ -219,7 +220,7 @@ func TestQuietHoursHoldRequestsForCards(t *testing.T) {
 		t.Fatalf("phone notice at night %+v", q[len(q)-1].Msg)
 	}
 	// Answered elsewhere: the held copy is withdrawn with the request.
-	c.AnswerFromPanel(PanelAnswer{ID: a.Msg.ID, Choice: 1})
+	c.AnswerFromPanel(PanelAnswer{ID: a.Msg.ID, Choice: ptr(1)})
 	for _, x := range outbox(t, c, cardAID) {
 		if x.Msg.ID == a.Msg.ID {
 			t.Fatalf("the held request was not withdrawn: %+v", x)
@@ -347,8 +348,12 @@ func TestProvisionalTasks(t *testing.T) {
 	if got, _, _ := c.st.Task(r.ID); got.Provisional || got.Progress == nil || got.Progress.Ev != contract.EvWaiting {
 		t.Fatalf("task with a request %+v", got)
 	}
-	if mac := outbox(t, c, macAID); !strings.Contains(kinds(mac), "status:waiting") {
-		t.Fatalf("member did not see the task waiting: %s", kinds(mac))
+	waiting := false
+	for _, q := range outbox(t, c, macAID) {
+		waiting = waiting || (q.Msg.Status != nil && q.Msg.Status.State == "waiting")
+	}
+	if !waiting {
+		t.Fatalf("member did not see the task waiting: %s", kinds(outbox(t, c, macAID)))
 	}
 	_ = long
 }
