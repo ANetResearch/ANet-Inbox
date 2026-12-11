@@ -35,9 +35,13 @@ Messages
 ``anet-inbox send TEXT``
     Sends a plain message to every device.
 
-``anet-inbox ask [--risk 0|1|2] [--category C] [--option O]... [--ttl S] [--no-wait] TEXT``
-    Sends a request and waits for its outcome. Exit status: 0 allowed or
-    chosen, 1 denied, 2 expired, 3 no device can answer, 4 error.
+``anet-inbox ask [--risk 0|1|2] [--category C] [--option O]... [--choice | --question | --multi] [--free N] [--task ID] [--ttl S] [--no-wait] TEXT``
+    Sends a request and waits for its outcome. ``--choice`` asks for one of
+    the options, ``--question`` for an option or the owner's own words (at
+    most ``--free`` bytes, default 500), ``--multi`` for several options;
+    ``--task`` names the task the request belongs to. Exit status: 0
+    allowed, chosen or answered, 1 denied, 2 expired, 3 no device can answer
+    or the owner is at the computer (a question while present), 4 error.
 
 ``anet-inbox inbox [--thread T] [--follow]``
     Lists messages; ``--follow`` keeps printing new ones.
@@ -59,6 +63,32 @@ Tasks
 
 ``anet-inbox tasks finish ID [--failed] TEXT``
     Finishes a task with its result.
+
+Agent tasks (:ref:`agent-tasks`), for scripts and agents without hooks:
+
+``anet-inbox task start [--thread T] TITLE``
+    Declares a task and prints its id. The default thread is
+    ``cli:<directory>``.
+
+``anet-inbox task step ID [--n N --of M] TEXT``
+    Reports a milestone.
+
+``anet-inbox task say ID TEXT``
+    Sends a message to the owner about the task.
+
+``anet-inbox task finish ID [--failed | --cancelled] TEXT``
+    Finishes the task with its result.
+
+``anet-inbox task cancel ID``
+    Cancels the task.
+
+``anet-inbox task followup ID``
+    Starts the owner's messages held for an ended turn of a session as a
+    new task (:doc:`../topics/claude-code`).
+
+``anet-inbox messages [--wait S] ID``
+    Prints the owner's messages to a task not yet taken, waiting up to
+    ``S`` seconds for one.
 
 Devices
 =======
@@ -101,14 +131,31 @@ Routing
 Agents
 ======
 
-``anet-inbox hooks install claude [--settings PATH] [--yes]``
-    Adds the Claude Code hooks. See :doc:`../topics/claude-code`.
+``anet-inbox hooks install claude [--profile decisions,progress,messages] [--settings PATH] [--dry-run] [--json] [--yes]``
+    Adds the Claude Code hooks of the chosen profiles (default: all three)
+    after printing what changes and asking for confirmation; keeps a backup
+    of the settings file. See :doc:`../topics/claude-code`.
 
-``anet-inbox hooks uninstall claude [--settings PATH]``
-    Removes them.
+``anet-inbox hooks uninstall claude [--settings PATH] [--dry-run] [--json] [--yes]``
+    Removes the Inbox's hooks in the same way.
 
-``anet-inbox hook permission|prompt|stop|notification``
-    The hook programs; Claude Code calls them.
+``anet-inbox hooks status claude [--settings PATH] [--json]``
+    Reports the installed profiles and entries, the program they call, the
+    MCP registration, Claude Code's version and whether the Inbox runs.
+    Changes nothing.
+
+``anet-inbox hook EVENT [--messages]``
+    The hook programs; Claude Code calls them. ``EVENT`` is
+    ``permission``, ``question``, ``plan-approval``, ``elicitation``,
+    ``prompt``, ``todo``, ``post``, ``notification``, ``stop``,
+    ``stop-failure`` or ``session-end``.
 
 ``anet-inbox mcp``
     The MCP server. See :doc:`../topics/mcp`.
+
+``anet-inbox mcp install claude [--scope user|project] [--file PATH] [--claude PATH] [--dry-run] [--json] [--yes]``
+    Registers the MCP server with Claude Code after printing what changes
+    and asking for confirmation.
+
+``anet-inbox mcp uninstall claude [--scope user|project] [--file PATH] [--claude PATH] [--dry-run] [--json] [--yes]``
+    Removes the registration.

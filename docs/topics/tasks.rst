@@ -70,13 +70,49 @@ Inbox stores only a hash of it. The agent then reports:
 Turns
 =====
 
-An agent hook reports the turns of an interactive session with ``POST
-/v1/turns``: ``start`` when the owner submits a prompt (its first line is
-the title), ``stop`` when the agent has answered, ``fail``, ``interrupt``,
-and ``end`` when the session ends. Each turn is a provisional task: it
-reaches the devices only when it runs long enough, asks, reports a
-milestone or speaks (:doc:`routing`). A short exchange at the computer
-leaves no trace on the devices.
+An agent's hooks report the turns of an interactive session with ``POST
+/v1/turns``, naming the session in ``source_ref``:
+
+``start``
+    The owner submitted a prompt. Its first line that is not markup is the
+    title. Each turn is a provisional task: it reaches the devices only
+    when it runs long enough, asks, reports a milestone or speaks
+    (:doc:`routing`). A short exchange at the computer leaves no trace on
+    the devices.
+
+``stop``, ``fail``
+    The agent has answered, or the model service failed; ``text`` is the
+    result.
+
+``interrupt``, ``idle``
+    The turn was interrupted; ``idle`` (the session waits for a prompt)
+    ends only a turn that was not yet shown. The turn's open requests are
+    withdrawn.
+
+``end``
+    The session ended: an open turn is cancelled, and messages to its
+    turns are no longer held.
+
+``deliver``
+    Takes the owner's messages to the session's turns. ``start`` and
+    ``stop`` take them too with ``deliver``; a ``stop`` that takes any
+    leaves the turn open, since the agent goes on with them.
+
+``plan``
+    The agent's own plan changed (``plan.items``: ``id``, ``subject``,
+    ``status`` ``pending``, ``in_progress``, ``completed`` or
+    ``deleted``; ``plan.replace`` for a whole list). When the item in
+    progress changes, the task reports a milestone with the item's subject
+    and its place, ``n`` of ``of``; a milestone shows the task.
+
+``attention``
+    The agent needs the owner at the computer: a task already shown is
+    marked *waiting*; otherwise an urgent notice is sent while the owner is
+    away.
+
+A request that names the session (``source_ref``) belongs to the session's
+open turn. A run bound to a task (``task_id``, the scheduler's runs) keeps
+that task: only ``deliver``, ``plan`` and ``attention`` apply to it.
 
 The owner's texts
 =================
@@ -86,8 +122,11 @@ task, or a message about a task, is input for that task's agent. A text
 written at this computer reaches a task with ``POST
 /v1/tasks/{id}/message``. While the task is open, the text is kept as
 input (acknowledged ``input``) and copied, without ``agent``, to the
-owner's other devices that read tasks. When the task has ended, the text
-starts a follow-up task whose task object names the ended one in
+owner's other devices that read tasks. When the task is an ended turn of a
+session that has not ended, the text is held for the session's next turn
+(acknowledged ``input``); the owner may start held texts as a new task
+instead (``POST /v1/tasks/{id}/followup``). When any other task has ended,
+the text starts a follow-up task whose task object names the ended one in
 ``after``; with the switch ``followups`` off it is refused with
 ``task_ended``.
 

@@ -34,6 +34,30 @@ Contract 1.1 and the owner's routing policy.
 * Agent tasks declared by agents, with status, texts, results, the owner's
   inbound texts and cancellation; turns of interactive sessions; owner
   presence.
+* Claude Code as a routed agent (:doc:`topics/claude-code`): hooks in
+  three profiles, ``decisions`` (permission requests, ``AskUserQuestion``
+  questions, plan approvals and one-field MCP elicitations, answered on the
+  devices), ``progress`` (turns as provisional tasks, milestones from the
+  agent's own plan, results and failures) and ``messages`` (the owner's
+  messages reach Claude at the next tool call or at the end of the turn,
+  and wait for the next turn after it). Questions and plan approvals reach
+  the devices only while the owner is away, decided from presence reports
+  and the idle time of the session's terminal (switch ``away_after_s``).
+  Verified with Claude Code 2.1.339.
+* ``anet-inbox hooks install|uninstall|status claude`` and ``anet-inbox mcp
+  install|uninstall claude``: nothing is installed without the owner's
+  command; each change is printed and confirmed, keeps a backup, and leaves
+  every other setting as it was. ``--dry-run`` and ``--json`` serve
+  applications that show their own confirmation.
+* MCP tools of contract 1.1 (:doc:`topics/mcp`): ``say``, ``ask`` with the
+  forms of 1.1, ``start_task``, ``report_progress`` with ``n``/``of``,
+  ``messages``; tools attach to the turn the hooks opened. ``send`` and
+  ``task_input`` remain accepted.
+* The command line gains ``task`` and ``messages`` for scripts, and
+  ``ask --choice|--question|--multi``.
+* Scheduled Claude Code runs report the agent's plan as milestones.
+* ``ANET_INBOX_LONG_TURN_S`` is no longer read; the policy's
+  ``visible_after_s`` replaces it.
 * Secrets are masked in what agents send to devices (switch ``redact``).
 * Retention: content 30 days and the audit trail 90 days by default, both
   switchable.

@@ -54,7 +54,9 @@ For Claude Code it runs::
 
 with the task text on standard input, so that the text never appears in a
 process list. Each tool call of the agent is reported to the devices as
-progress, at most once every ten seconds. The run's final message is the
+progress, at most once every ten seconds, until the agent writes a plan of
+its own (``TaskCreate``, ``TaskUpdate`` or ``TodoWrite``); from then on the
+plan's items are the task's milestones. The run's final message is the
 task's result.
 
 Permission requests
@@ -63,9 +65,12 @@ Permission requests
 The run inherits no Claude Code environment of the server. The scheduler
 sets ``ANET_INBOX_TASK`` and ``ANET_INBOX_HEADLESS=1``: the ``PermissionRequest``
 hook (:doc:`claude-code`) then ties each request to the task and waits up to
-``headless_ttl_s`` for an answer. When neither the user's nor the project's
-Claude Code settings contain the hook, the scheduler passes a settings file
-with only that hook (``run/scheduler-claude-settings.json``).
+``headless_ttl_s`` for an answer, and the other hooks of the Inbox, when
+installed, report to the same task. When the user's and the project's
+Claude Code settings lack the permission hook or the plan hook, the
+scheduler passes a settings file with the missing ones
+(``run/scheduler-claude-settings.json``), so that nothing is asked or
+reported twice.
 
 Ending a run
 ============

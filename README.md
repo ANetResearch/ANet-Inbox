@@ -26,7 +26,11 @@ agents need no shared network and no open ports.
   time spare repeated approvals.
 - **Device group.** Pairing with a one-time code that never travels; each
   device keeps its own identity.
-- **Claude Code.** Permission requests are approved or denied on a device.
+- **Claude Code.** Permission requests, questions and plan approvals are
+  answered on a device; long turns appear as tasks with milestones from the
+  agent's own plan; the owner's messages reach the running session. Hooks
+  and the MCP server are installed only on the owner's command, after a
+  printed change and a confirmation.
 - **Scheduler.** Starts Claude Code, or another program, for each task that
   a device sends, and reports its progress and result.
 - **Several computers.** A desktop can belong to another Inbox: its requests
@@ -34,8 +38,8 @@ agents need no shared network and no open ports.
 - **Queries.** `inbox.query/1` lets owner devices read agents, tasks,
   pending requests and messages, declare their version and fetch their
   messages.
-- **MCP server.** `notify`, `ask`, `next_task`, `finish_task` and more for any
-  MCP client.
+- **MCP server.** `notify`, `say`, `ask`, `start_task`, `report_progress`,
+  `messages` and more for any MCP client.
 
 ## Quick start
 
@@ -45,7 +49,7 @@ go build -o anet-inbox ./cmd/anet-inbox
 ./anet-inbox pair               # pairing text for a device
 ./anet-inbox notify "The release build finished."
 ./anet-inbox ask --risk 1 "Write 3 files in ~/project/src"
-./anet-inbox hooks install claude
+./anet-inbox hooks install claude   # prints the change and asks first
 ```
 
 ## Documentation

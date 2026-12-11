@@ -131,9 +131,17 @@ takes its default.
      - ``false``: cards show the agent's name instead of task titles.
 
 A request routed only while the owner is away is refused with
-``owner_present`` when the agent reports the owner at this computer
-(``present`` in the request) or a desktop application reported presence in
-the last minute (``POST /v1/presence``). Headless sessions count as away.
+``owner_present`` when the owner is at this computer:
+
+* the agent reports the owner present (``present`` in the request), or a
+  desktop application reported presence that is still in force (``POST
+  /v1/presence``, for ``ttl_s`` seconds, default 60);
+* or the request carries the idle time of the session's terminal
+  (``idle_s``, which the Claude Code hooks report) and it is below
+  ``away_after_s`` (default 120 seconds; ``0`` ignores the terminal).
+
+Headless sessions, and sessions whose terminal cannot be read, count as
+away. Presence is kept in memory only and never sent.
 
 ``apps.<application>`` (``claude-code``, ``anet-one``, ``mcp``, ``cli``,
 ``scheduler``) switches an application's agents off as a whole; absent
@@ -184,7 +192,8 @@ Provisional tasks
 A turn of an interactive session (:doc:`tasks`) is provisional: it reaches
 the devices only when it has run ``visible_after_s`` seconds (default 120),
 asks a request, reports a milestone or says something. Short exchanges at
-the computer stay there.
+the computer stay there. A milestone of a turn comes from the agent's own
+plan (:doc:`claude-code`).
 
 Other switches
 ==============
@@ -203,6 +212,16 @@ Other switches
      - ``true``
      - A message to an ended task starts a follow-up task; ``false``
        refuses it with ``task_ended``.
+   * - ``visible_after_s``
+     - 120
+     - Seconds after which a provisional turn is shown (0–86400).
+   * - ``long_task_s``
+     - 120
+     - Seconds after which a finished task alerts a card (0–86400).
+   * - ``away_after_s``
+     - 120
+     - Seconds without input at a session's terminal after which the owner
+       counts as away (0–86400); ``0`` ignores the terminal.
    * - ``phone_wake``
      - ``true``
      - A phone may be woken by a notification without content when a

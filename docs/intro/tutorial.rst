@@ -58,7 +58,8 @@ request counts as denied.
 Next steps
 ==========
 
-* :doc:`../topics/claude-code` routes Claude Code permission requests to the
-  devices.
+* :doc:`../topics/claude-code` routes Claude Code's permission requests,
+  questions and plan approvals to the devices, and the owner's messages back
+  to the session.
 * :doc:`../topics/requests` describes risk levels and what each kind of device
   may approve.

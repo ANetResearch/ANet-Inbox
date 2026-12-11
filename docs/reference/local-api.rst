@@ -26,8 +26,12 @@ answer.
        ``risk``, ``category``, ``options``, ``deny``, ``scopes``, ``ttl_s``,
        ``reason``, ``detail``, ``preview``, ``thread``, ``agent``,
        ``task_id``, ``source``, ``headless``; in 1.1 ``form``, ``free``,
-       ``multi``, ``questions``, ``default``, ``app`` and ``present``) and
-       waits up to ``wait`` seconds for the outcome.
+       ``multi``, ``questions``, ``default``, ``app``, ``present``,
+       ``source_ref`` (the session: the request joins its open turn) and
+       ``idle_s`` (seconds since the last input at the session's terminal,
+       for the decision whether the owner is away)) and waits up to
+       ``wait`` seconds for the outcome. A request routed only while the
+       owner is away is refused with ``owner_present``.
    * - ``GET /v1/ask?id=ID&wait=S``
      - Reads a request and its outcome.
    * - ``POST /v1/ask/cancel``
@@ -87,9 +91,13 @@ See :doc:`../topics/tasks`.
    * - ``POST /v1/agent/tasks``
      - Declares a task: ``thread``, ``agent``, ``app``, ``source``,
        ``title``, ``source_ref``, ``headless``, ``provisional``,
-       ``visible_after_s``. Returns ``id``, ``fresh`` (false when the
-       source reference already had an open task), ``state`` and
-       ``provisional``.
+       ``visible_after_s``, ``attach`` (return the open task of the
+       thread's agent, shown, instead of a new one). Returns ``id``,
+       ``fresh`` (false when the source reference already had an open
+       task), ``state`` and ``provisional``.
+   * - ``GET /v1/agent/tasks/open?thread=T``
+     - The task the agent of a thread works on: ``task`` (``id``,
+       ``thread``, ``title``, ``provisional``) or null.
    * - ``POST /v1/agent/tasks/{id}/status``
      - ``ev``, ``state``, ``step``, ``n``, ``of``, ``pct``.
    * - ``POST /v1/agent/tasks/{id}/say``
@@ -100,9 +108,15 @@ See :doc:`../topics/tasks`.
      - ``inputs`` (the owner's texts not yet taken), ``state``, ``ended``.
        Waits up to ``wait`` seconds (at most 600).
    * - ``POST /v1/turns``
-     - A turn of an interactive session: ``event`` (``start``, ``stop``,
-       ``fail``, ``interrupt``, ``end``), ``source``, ``source_ref``,
-       ``thread``, ``agent``, ``app``, ``title``, ``text``, ``headless``.
+     - An event of an interactive session (:doc:`../topics/tasks`):
+       ``event`` (``start``, ``stop``, ``fail``, ``interrupt``, ``end``,
+       ``idle``, ``deliver``, ``plan``, ``attention``), ``source``,
+       ``source_ref``, ``task_id`` (a run bound to a task), ``thread``,
+       ``agent``, ``app``, ``title``, ``text``, ``headless``, ``deliver``
+       (with ``start`` and ``stop``: take the owner's messages), ``plan``
+       (``replace``, ``items`` of ``id``, ``subject``, ``active``,
+       ``status``) and ``idle_s``. Returns ``task``, ``state``,
+       ``provisional`` and ``inbound``, the owner's messages taken.
    * - ``POST /v1/presence``
      - The owner is, or is no longer, at this computer: ``present``,
        ``ttl_s`` (default 60, at most 600).
@@ -117,12 +131,18 @@ The owner's tasks, policy and grants
    * - Endpoint
      - Purpose
    * - ``GET /v1/tasks?state=S&since=T&limit=N``
-     - Tasks: ``state`` ``open`` (default), ``ended`` or ``all``.
+     - Tasks: ``state`` ``open`` (default), ``ended`` or ``all``. An
+       ended turn reports ``held``, the number of the owner's messages
+       waiting for the session's next turn.
    * - ``GET /v1/tasks/{id}``
      - One task with its messages, requests and the owner's texts.
    * - ``POST /v1/tasks/{id}/message``
      - The owner's text to a task: ``{"text"}``. Returns ``id`` and
        ``task`` (``input``, or ``accepted`` for a follow-up task).
+   * - ``POST /v1/tasks/{id}/followup``
+     - Starts the owner's messages held for an ended turn as a new task of
+       the same thread. Returns ``id``; ``task_open`` while the task is
+       open, ``nothing_held`` without held messages.
    * - ``POST /v1/tasks/{id}/cancel``
      - Cancels a task.
    * - ``GET /v1/routing``, ``POST /v1/routing``,
