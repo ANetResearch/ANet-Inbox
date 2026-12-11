@@ -14,7 +14,12 @@ URLs.
 
 ``inbox.db``
     The database (SQLite): devices, messages, requests, tasks, the delivery
-    queue, pairing windows, upstreams and their messages, and the audit log.
+    queue, pairing windows, upstreams and their messages, the routing
+    policy, grants, and the audit log. Its schema carries a version; a
+    database written by an earlier version is migrated in place when the
+    Inbox opens it, and the earlier version can still open the migrated
+    database. Content and the audit log are kept as the routing policy's
+    retention says (:doc:`../topics/routing`).
 
 ``service.d/inbox.json``
     The Inbox's capability declarations for a program that writes the node's

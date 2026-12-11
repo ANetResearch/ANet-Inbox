@@ -12,11 +12,18 @@ agents need no shared network and no open ports.
 
 ## Features
 
-- **Contract 1.0.** One capability, `message.send/1`, carries text, notices,
+- **Contract 1.1.** One capability, `message.send/1`, carries text, notices,
   voice messages, tasks, requests for decisions, answers, progress and
-  results between every device and every Inbox.
-- **Requests with risk levels.** The first valid answer decides; an expired
-  request is denied. A card may approve at most medium risk.
+  results between every device and every Inbox. Devices of contract 1.0
+  receive exactly what 1.0 defines.
+- **Routing policy.** The owner decides which device receives what, when
+  and how often: switches per device class, device, agent and application,
+  quiet hours, a card budget, coalesced progress; secrets are masked before
+  they leave the computer.
+- **Requests with risk levels.** Approvals, confirmations, plans, questions
+  and multi-selects. The first valid answer decides; an expired request is
+  denied. A card may approve at most medium risk; grants for a task or a
+  time spare repeated approvals.
 - **Device group.** Pairing with a one-time code that never travels; each
   device keeps its own identity.
 - **Claude Code.** Permission requests are approved or denied on a device.
@@ -24,8 +31,9 @@ agents need no shared network and no open ports.
   a device sends, and reports its progress and result.
 - **Several computers.** A desktop can belong to another Inbox: its requests
   appear in the desktop's panel, and the first answer from any device decides.
-- **Queries.** `inbox.query/1` lets owner devices read agents, pending
-  requests and messages.
+- **Queries.** `inbox.query/1` lets owner devices read agents, tasks,
+  pending requests and messages, declare their version and fetch their
+  messages.
 - **MCP server.** `notify`, `ask`, `next_task`, `finish_task` and more for any
   MCP client.
 
@@ -53,8 +61,11 @@ sphinx-build -b html docs docs/_build/html
 
 | Path | Contents |
 | --- | --- |
-| `contract/` | Contract 1.0: types, validation, fitting to device limits, pairing; test vectors and JSON Schema |
+| `contract/` | Contract 1.1: types, validation, shaping and fitting for each receiver, arbitration, pairing; test vectors and JSON Schema |
 | `internal/core` | Requests, arbitration, tasks, the delivery queue, queries, upstream Inboxes and the panel |
+| `internal/routing` | The owner's routing policy, quiet hours and the card budget |
+| `internal/redact` | Masking of secrets |
+| `internal/loopback` | A test of two Inboxes, a card and a phone on a fake anet network |
 | `internal/scheduler` | Agents started for tasks |
 | `internal/store` | The SQLite database |
 | `internal/node` | The anet daemon's control and A2A interfaces, configuration changes |

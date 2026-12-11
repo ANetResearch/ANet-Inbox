@@ -45,6 +45,9 @@ Messages
 Tasks
 =====
 
+``anet-inbox tasks [list] [--state open|ended|all]``
+    Lists tasks with their state, thread, title and last step.
+
 ``anet-inbox tasks next [--wait S] [--thread T]``
     Takes the next task.
 
@@ -72,6 +75,28 @@ Devices
 
 ``anet-inbox devices remove AID``
     Removes a device.
+
+Routing
+=======
+
+``anet-inbox routing``
+    Prints the routing policy in force (:doc:`../topics/routing`).
+
+``anet-inbox routing set KEY=VALUE...``
+    Changes it. Keys are dotted paths into the policy
+    (``classes.card.progress``, ``quiet.card.from``,
+    ``devices.<AID>.decisions``, ``card_budget.alerting``); a value that is
+    JSON (``true``, ``10``, ``null``, a list) is taken as such, anything
+    else as a string. ``null`` restores a default.
+
+``anet-inbox routing reset``
+    Restores the defaults.
+
+``anet-inbox grants [--all]``
+    Lists the grants in force (all with ``--all``).
+
+``anet-inbox grants revoke ID``
+    Ends a grant.
 
 Agents
 ======

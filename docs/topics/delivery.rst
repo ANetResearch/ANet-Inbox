@@ -3,7 +3,28 @@ Delivery
 ========
 
 Every message to a device goes through the delivery queue in the Inbox's
-database, one entry per device. The queue survives restarts.
+database, one entry per device, after the routing policy has decided which
+devices receive it and how (:doc:`routing`). The queue survives restarts.
+
+Held and coalesced entries
+==========================
+
+An entry may wait before it is sent:
+
+* a request held during a device's quiet hours waits until they end, and
+  is withdrawn if the request is decided or expires before;
+* progress of a task waits for the least interval of its device class
+  since the previous progress of that task; a newer progress entry
+  replaces one that still waits, and the task's result withdraws it.
+
+Devices that fetch
+==================
+
+A device that declared ``pull`` is never called. Its entries wait in the
+queue until it fetches them with the query ``sync``; the cursor it sends
+with the next ``sync`` acknowledges what it received, and entries returned
+without acknowledgement are returned again. Entries a device never fetches
+are removed after 30 days.
 
 Sending
 =======
@@ -39,3 +60,12 @@ Receipts
 
 Each acknowledgement is signed by the device's node and verified by the
 Inbox's node. ``anet-inbox status`` shows the queue by state.
+
+Retention
+=========
+
+Delivered entries are removed after two days. Messages, decided requests
+and ended tasks are kept for ``retention.content_days`` (30 by default), the
+audit trail and ended grants for ``retention.audit_days`` (90); either may
+be set to 0 to keep everything (:doc:`routing`). The Inbox prunes once an
+hour.

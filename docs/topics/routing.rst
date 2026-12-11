@@ -1,0 +1,250 @@
+=======
+Routing
+=======
+
+The routing policy decides which of the owner's devices receive which
+messages, with what priority and when. It belongs to the owner: every
+behaviour below is a switch with a default, the policy is stored in the
+Inbox, and it applies to every agent alike. Nothing about the owner's
+devices or habits is collected to decide; the Inbox applies the switches as
+they are set.
+
+Order of evaluation
+===================
+
+For every message and every device of the group, the Inbox evaluates in
+this order:
+
+1. **The device group.** Only the owner's devices receive messages;
+   registrars receive none.
+2. **Switches.** The device's own switches, or else those of its class
+   (card, phone, desktop); the rule for the agent's thread; the switch of
+   the agent's application.
+3. **Form and size.** The message is shaped for the device
+   (:ref:`shaping`). A request that no device can answer before it expires
+   is refused with ``no_surface``.
+4. **Quiet hours.** During the quiet hours of a device class, messages are
+   delivered silently and requests are held until the hours end.
+5. **Rate.** Progress of a task is coalesced, and a card receives a limited
+   number of messages an hour.
+6. **Masking and queueing.** Secrets are masked (:ref:`redaction`) and the
+   copy is queued for the device (:doc:`delivery`).
+
+Classes of messages
+===================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Class
+     - Messages
+   * - ``decisions``
+     - Requests: approvals, confirmations, plan approvals, choices and
+       questions.
+   * - ``lifecycle``
+     - A task started, waits for a request, resumes, finished, failed or was
+       cancelled.
+   * - ``progress``
+     - Steps and milestones of a task.
+   * - ``conversation``
+     - The agents' texts to the owner, and the owner's texts to a task
+       copied to the owner's other devices.
+
+Notices without a task follow their own priority and are not switched by
+class.
+
+Switches by device class
+========================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 18 18 18
+
+   * - Key ``classes.<class>``
+     - ``card``
+     - ``phone``
+     - ``desktop``
+   * - ``decisions``
+     - on
+     - on
+     - on
+   * - ``lifecycle``
+     - on
+     - on
+     - on
+   * - ``progress``
+     - off
+     - on
+     - on
+   * - ``conversation``
+     - on
+     - on
+     - on
+
+``devices.<AID>`` overrides any of the four switches for one device; a
+switch it leaves out follows the class.
+
+Within these switches the Inbox applies fixed rules that keep a card quiet:
+
+* a card is told that a task started only when that card submitted it;
+* *waiting* and *resumed* reach desktops only; phones and cards learn of a
+  waiting task from the request itself;
+* a finished task alerts a card that submitted it, or when the task ran at
+  least ``long_task_s`` seconds (default 120); otherwise the result is
+  silent;
+* a failed task is urgent, a cancelled one silent;
+* the owner's own texts are never copied to cards, and reach only devices
+  with the feature ``task``.
+
+Agent rules
+===========
+
+``agents`` is a list of rules, the first whose ``thread`` matches applies
+(``*`` matches any characters: ``claude:*``). A field a rule leaves out
+takes its default.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 22 60
+
+   * - Field
+     - Default
+     - Meaning
+   * - ``routing``
+     - ``true``
+     - ``false``: nothing of these agents reaches a device; their requests
+       are refused with ``no_surface``.
+   * - ``approvals``
+     - ``always``
+     - Approvals, confirmations and choices: ``always``, ``away`` (only
+       while the owner is away from this computer) or ``never``.
+   * - ``questions``
+     - ``away``
+     - Questions, multi-selects and plan approvals: ``always``, ``away`` or
+       ``never``.
+   * - ``progress``
+     - ``milestones``
+     - ``milestones``, ``all`` (steps too) or ``off``.
+   * - ``card_titles``
+     - ``true``
+     - ``false``: cards show the agent's name instead of task titles.
+
+A request routed only while the owner is away is refused with
+``owner_present`` when the agent reports the owner at this computer
+(``present`` in the request) or a desktop application reported presence in
+the last minute (``POST /v1/presence``). Headless sessions count as away.
+
+``apps.<application>`` (``claude-code``, ``anet-one``, ``mcp``, ``cli``,
+``scheduler``) switches an application's agents off as a whole; absent
+means on.
+
+Quiet hours
+===========
+
+``quiet.<class>`` sets the quiet hours of a device class: ``on``, ``from``
+and ``to`` (``HH:MM`` in this computer's time zone; the hours may cross
+midnight) and ``asks``:
+
+``hold`` (default)
+    A request is held and delivered when the quiet hours end, if it is
+    still open. A device whose hold ends after the request expires does not
+    count as able to answer it.
+
+``quiet``
+    A request is delivered at once, marked ``quiet`` so that the device
+    shows it without an alert.
+
+``deliver``
+    A request is delivered as at any other time.
+
+Other messages are delivered at once without an alert. By default the
+quiet hours of cards are 22:00 to 07:30; phones and desktops have none.
+
+Rate
+====
+
+``progress_every_s.<class>``
+    The least time between two progress messages of one task to one device
+    (card 600 s, phone 60 s, desktop 10 s). A newer progress message
+    replaces one that still waits, so a device receives the current state
+    rather than a backlog; the result of a task withdraws its waiting
+    progress.
+
+``card_budget``
+    Per card and hour, at most ``alerting`` messages with an alert (default
+    6) and ``silent`` messages in all (default 30). Requests and closes
+    never count and are never held back. Messages beyond the budget lose
+    their alert or are not sent, and when the hour ends the card receives
+    one notice that counts them, such as *5 updates from Claude Code*.
+
+Provisional tasks
+=================
+
+A turn of an interactive session (:doc:`tasks`) is provisional: it reaches
+the devices only when it has run ``visible_after_s`` seconds (default 120),
+asks a request, reports a milestone or says something. Short exchanges at
+the computer stay there.
+
+Other switches
+==============
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 14 60
+
+   * - Key
+     - Default
+     - Meaning
+   * - ``redact``
+     - ``true``
+     - Mask secrets in what agents send (:ref:`redaction`).
+   * - ``followups``
+     - ``true``
+     - A message to an ended task starts a follow-up task; ``false``
+       refuses it with ``task_ended``.
+   * - ``phone_wake``
+     - ``true``
+     - A phone may be woken by a notification without content when a
+       request or an alerting message waits for it. This version records
+       the choice and offers the hook for it; the wake itself is delivered
+       by a later version.
+   * - ``retention.content_days``
+     - 30
+     - Days the Inbox keeps messages, decided requests and ended tasks; 0
+       keeps them.
+   * - ``retention.audit_days``
+     - 90
+     - Days it keeps the audit trail and ended grants; 0 keeps them.
+
+.. _redaction:
+
+Masking secrets
+===============
+
+While ``redact`` is on, the Inbox masks secrets in requests, notices, the
+agents' texts, progress steps, task titles and results before it stores or
+sends them: access tokens with a known prefix (the prefix stays, so that the
+owner sees what kind of token it was), cloud keys, JSON web tokens, private
+keys, bearer and basic credentials, passwords in URLs, and values of
+settings named like secrets. When a request is about writing a file that
+holds credentials, what is written and the preview of the change are
+withheld; the file name stays. The owner's own texts are left as written.
+Masking runs on this computer; it is a safeguard against common shapes,
+not a guarantee.
+
+Changing the policy
+===================
+
+.. code-block:: sh
+
+   anet-inbox routing                              # the policy in force
+   anet-inbox routing set classes.card.progress=true quiet.card.from=23:00
+   anet-inbox routing set 'agents=[{"thread":"claude:*","questions":"always"},{"thread":"*"}]'
+   anet-inbox routing reset                        # the defaults
+
+The local interface offers the same: ``GET /v1/routing`` and ``POST
+/v1/routing`` with a JSON merge patch (objects merge, ``null`` restores a
+default), and ``POST /v1/routing/reset``. A change is checked before it
+applies and is recorded in the audit trail; a refused change leaves the
+policy as it was.

@@ -1,14 +1,38 @@
 ============
-Contract 1.0
+Contract 1.1
 ============
 
 The contract is the set of capability calls that ANet Card, ANetHi, the
 desktop applications and every ANet Inbox exchange through their anet nodes.
-It is versioned as a whole; this page describes version 1.0. The Go package
+It is versioned as a whole; this page describes version 1.1, which extends
+version 1.0 without changing it (:ref:`versions`). The Go package
 ``github.com/ANetResearch/ANet-Inbox/contract`` implements it, the JSON
-Schema ``contract/schema/message.schema.json`` describes the message object,
-and the test vectors in ``contract/vectors`` fix the behaviour for other
-implementations.
+Schemas ``contract/schema/message.schema.json`` and
+``contract/schema/query.schema.json`` describe the message and query
+objects, and the test vectors in ``contract/vectors`` fix the behaviour for
+other implementations.
+
+.. _versions:
+
+Versions
+========
+
+Version 1.1 adds optional fields and new operations only. Every message
+that is valid in 1.0 is valid in 1.1, and an Inbox sends a receiver of
+version 1.0 only what version 1.0 defines: the fields of 1.1 are removed or
+the message is converted, as :ref:`shaping` describes. Today's card
+firmware, ANet Local and ANet One continue to work unchanged.
+
+A receiver ignores fields it does not know. A 1.0 receiver refuses an
+unknown value in an enumerated field of 1.0 (``kind`` excepted, which falls
+back to ``text``); the enumerations that 1.1 introduces (``task.app``,
+``status.ev``, ``ask.form``, ``answer.via``) are tolerant: an unknown value
+counts as absent, and an unknown ``via`` counts as a surface away from the
+application.
+
+A device states its version with the query ``hello`` (:ref:`query`) or the
+field ``contract`` of its pairing entry. A device that has stated none is
+treated as version 1.0.
 
 Capabilities
 ============
@@ -23,9 +47,10 @@ Capabilities
 
 ``inbox.query/1``
     Lets owner devices read the agents, pending requests and tasks, messages
-    and devices of an Inbox (:ref:`query`). Offered to the peers on the
-    node's allow list; the Inbox answers only devices of its group, and not
-    registrars.
+    and devices of an Inbox, declare what they handle, and fetch their
+    messages (:ref:`query`). Offered to the peers on the node's allow list;
+    the Inbox answers only devices of its group, and registrars only for
+    ``hello``.
 
 A request and its answer are two separate ``message.send/1`` calls. The anet
 daemon does not forward follow-up messages inside a task to the provider of a
@@ -100,7 +125,9 @@ Message
    * - ``task``, ``status``, ``result``, ``ask``, ``answer``, ``close``,
        ``read``
      - object
-     - The object of the kind of the same name.
+     - The object of the kind of the same name. In 1.1, ``task`` also
+       describes the task that a ``status``, ``result``, ``ask`` or ``text``
+       is about (:ref:`task-object`).
 
 Kinds
 =====
@@ -132,6 +159,13 @@ Kinds
     (context references), and ``op: "cancel"`` with ``reply_to`` to cancel a
     task.
 
+    A ``text``, ``voice`` or ``quick`` message whose ``reply_to`` names a
+    task, or a message about a task, is the owner's input for that task's
+    agent; the acknowledgement has ``task`` set to ``input``. When the task
+    has ended, the message starts a follow-up task (acknowledged as
+    ``accepted``), or is refused with ``task_ended`` when the owner has
+    switched follow-ups off (:doc:`routing`).
+
 ``ask``
     A request for a decision; see :doc:`requests`. Object ``ask``:
 
@@ -160,18 +194,47 @@ Kinds
            ``timed``. High risk allows ``once`` only.
        * - ``reason``, ``detail``, ``preview``
          - Text for devices that show details.
+       * - ``form``
+         - 1.1: ``confirm``, ``plan``, ``question``, ``multi``,
+           ``questions`` or ``elicitation`` (:ref:`forms`).
+       * - ``free``
+         - 1.1: the longest free-text answer in bytes (at most 2000); 0
+           for none. Forms ``question``, ``multi`` and ``elicitation``.
+       * - ``multi``
+         - 1.1: ``{"min", "max"}``, how many options a multi-select answer
+           names (form ``multi``).
+       * - ``questions``
+         - 1.1: one to four questions (form ``questions``), each with
+           ``text``, ``header`` (at most 12 characters), ``options`` (two to
+           four, each ``{"label", "desc"}``), ``multi`` and ``free``.
+       * - ``default``
+         - 1.1: the option the agent applies when it ends the request
+           itself.
+       * - ``src``
+         - 1.1: where the request comes from: ``hook:claude``, ``anet-one``,
+           ``mcp``, ``cli``.
+       * - ``quiet``
+         - 1.1: deliver without an alert (the owner's quiet hours).
 
 ``answer``
-    Decides the ask named by ``reply_to``. Object ``answer``: ``choice``
-    (required), ``scope`` (default ``once``), ``until`` (for ``timed``),
-    ``hold`` (the device confirmed a press and hold), ``auth`` (``none`` or
-    ``device`` for Face ID, Touch ID and Windows Hello), ``text``.
+    Decides the ask named by ``reply_to``. Object ``answer``: ``choice``,
+    ``scope`` (default ``once``), ``until`` (for ``timed``), ``hold`` (the
+    device confirmed a press and hold), ``auth`` (``none`` or ``device`` for
+    Face ID, Touch ID and Windows Hello), ``text``. Version 1.1 adds
+    ``choices`` (the options of a multi-select), ``values`` (for the form
+    ``questions``: per question, the labels chosen or the free text) and
+    ``via`` (the surface that answered: ``app``, ``notification``,
+    ``widget``, ``watch``, ``live-activity``, ``card``, ``panel``,
+    ``remote-control``). In 1.0 ``choice`` is required; in 1.1 an answer
+    may carry free text, ``choices`` or ``values`` instead.
 
     The acknowledgement of an answer carries the arbitration:
     ``accepted`` (boolean), and when it is false, ``reason`` (``closed``,
     ``expired``, ``needs_hold``, ``scope_not_allowed``, ``bad_choice``,
-    ``unknown_request``) with ``by`` and ``choice`` of the answer that
-    decided the request.
+    ``unknown_request``, and in 1.1 ``remote_surface``, ``text_required``,
+    ``bad_values``, ``text_too_long``) with ``by`` and ``choice`` of the
+    answer that decided the request. :doc:`requests` describes each
+    reason.
 
 ``close``
     Tells a device that an ask it holds is no longer open. ``reply_to`` names
@@ -182,7 +245,11 @@ Kinds
 ``status``
     Progress of the task named by ``reply_to``: ``state`` (``queued``,
     ``running``, ``waiting``, ``done``, ``failed``, ``cancelled``), ``step``,
-    ``n``, ``of``.
+    ``n``, ``of``. Version 1.1 adds ``ev``, the lifecycle event
+    (``started``, ``step``, ``milestone``, ``waiting``, ``resumed``),
+    ``pct`` (0–100) and, with ``waiting``, ``ask``: the request the task
+    waits for. A status without ``ev`` is a milestone, or ``waiting`` when
+    its state is ``waiting``.
 
 ``result``
     Ends the task named by ``reply_to``: ``state`` (``done``, ``failed``,
@@ -215,9 +282,113 @@ it did not declare:
 ``read``, ``context``, ``voice``
     Read marks, context requests (phones), voice attachments from the Inbox.
 
+``task`` (1.1)
+    Reads the task object, and receives the owner's texts to a task sent
+    from the owner's other devices (a copy without ``agent``).
+
+``question``, ``multi`` (1.1)
+    Answers the forms ``question``, ``questions`` and ``elicitation`` with
+    free text and values, and ``multi`` with several options.
+
+``pull`` (1.1)
+    Fetches its messages with the query ``sync`` instead of receiving
+    calls. The Inbox never calls such a device.
+
 Results and notices sent to cards are reduced to plain text: code fences,
 headings, emphasis and backquotes are removed, list items are joined with
 ``·``, and lines are joined with spaces.
+
+.. _task-object:
+
+The task object
+===============
+
+In version 1.1 a ``status``, ``result``, ``ask`` or ``text`` about a task
+carries the object ``task`` with:
+
+.. list-table::
+   :widths: 14 86
+
+   * - ``title``
+     - The task in one line, at most 120 bytes.
+   * - ``app``
+     - The application of the agent: ``claude-code``, ``anet-one``,
+       ``mcp``, ``cli``, ``scheduler``.
+   * - ``from``
+     - The name of the device that submitted the task, if a device did.
+   * - ``host``
+     - The name of the Inbox that owns the task.
+   * - ``started``
+     - Unix seconds.
+   * - ``after``
+     - The ended task this one follows up.
+
+Only receivers with the feature ``task`` receive it.
+
+.. _forms:
+
+Request forms
+=============
+
+The field ``form`` of an ask (1.1) says how a device presents it. The
+``type`` remains a type of 1.0, so that a receiver of 1.0 can still show
+and answer the request.
+
+``confirm``
+    An approval that confirms an action (*Confirm*, *Cancel*).
+
+``plan``
+    An approval of a plan (*Approve plan*, *Keep planning*); at least
+    medium risk.
+
+``question``
+    A choice among suggested answers, with free text when ``free`` is
+    greater than 0. The last option declines (*Skip*).
+
+``multi``
+    A choice of between ``multi.min`` and ``multi.max`` options; the
+    option named by ``deny`` declines and cannot be chosen with others.
+
+``questions``
+    One to four questions, answered together with ``values``.
+
+``elicitation``
+    Information an agent's tool asks for, answered in free text; the
+    option named by ``deny`` declines.
+
+.. _shaping:
+
+Shaping for each receiver
+=========================
+
+An Inbox prepares every message for each receiver, by its kind, version,
+features and limits (``contract.Shape``; the cases are in
+``contract/vectors/shape.json``):
+
+* a registrar receives nothing;
+* the forms ``confirm`` and ``plan`` reach receivers of 1.0 as plain
+  approvals;
+* a ``question`` or ``elicitation`` with at least two options, and a
+  ``multi`` with ``min`` 1, reach receivers without ``question`` or
+  ``multi`` as single choices with the same options, so that an index
+  means the same option everywhere; free text is dropped for them;
+* the form ``questions``, and any request a receiver cannot hold, reach it
+  as an urgent notice that a decision or an answer is wanted on another
+  device;
+* the fields of 1.1 of a request are removed for receivers of 1.0;
+* a ``status`` reaches only receivers with ``status``, and its ``ev``,
+  ``pct`` and ``ask`` only receivers of 1.1; a receiver without ``status``
+  may receive a silent notice instead (*Started: …*, or the step), as the
+  routing policy allows;
+* a ``result`` reaches receivers without ``result`` as a notice that starts
+  with the outcome;
+* a ``close`` reaches only receivers with ``ask``;
+* the task object reaches only receivers with ``task``;
+* results, notices and texts for cards are reduced to plain text, and every
+  message is fitted to the receiver's limits (:doc:`devices`).
+
+Which receivers receive a message at all, with what priority and when, is
+the owner's routing policy (:doc:`routing`).
 
 .. _query:
 
@@ -245,9 +416,39 @@ The arguments of ``inbox.query/1`` are one JSON object with ``op``:
 ``{"op": "devices"}``
     The device group: ``aid``, ``kind``, ``name``, ``last_seen``.
 
-An unknown ``op`` is refused with ``bad_op``, an unknown message with
-``unknown_request``, and a caller outside the device group, or a registrar, with
-``not_owner``.
+Version 1.1 adds:
+
+``{"op": "hello", "contract": "1.1", "features": [...], "limits": {...}, "name": N}``
+    The caller declares its version, the features it handles (they replace
+    those declared before; features the contract does not define are
+    dropped), its limits and its name. The highest risk it may allow
+    (``limits.max_risk``) can only be lowered. A registrar declares for a
+    device it registered by adding ``aid``. The answer has ``inbox`` (``aid``,
+    ``name``, ``version``, ``contract``, ``features``), ``device`` (what the
+    Inbox now records) and ``time``.
+
+``{"op": "tasks", "state": S, "since": T, "limit": N}``
+    Tasks the owner sees: ``state`` ``open`` (default), ``ended`` or
+    ``all``; updated at or after ``since``; at most 50. Each entry has
+    ``id``, ``thread``, ``title``, ``state``, ``app``, ``agent``, ``from``,
+    ``after``, ``created``, ``updated``, ``progress``, ``result`` and
+    ``waiting`` (its open requests).
+
+``{"op": "task", "id": ID}``
+    One task with its ``messages`` (oldest first), ``asks`` and ``inputs``
+    (the owner's texts), within 256 KB: the oldest messages give way
+    first.
+
+``{"op": "sync", "since": CURSOR}``
+    The messages queued for the caller after the cursor, in order, as
+    ``messages``, with the next ``cursor`` and ``more``. For a device with
+    ``pull``, the cursor it sends acknowledges every message received
+    before it; messages not acknowledged are returned again. A request held
+    during quiet hours is returned once it is due.
+
+An unknown ``op`` is refused with ``bad_op``, an unknown message or task
+with ``unknown_request``, and a caller outside the device group, or a
+registrar asking for anything but ``hello``, with ``not_owner``.
 
 .. _validation:
 
@@ -259,7 +460,12 @@ invalid one with one of these codes: ``bad_id``, ``bad_kind``, ``bad_at``,
 ``bad_text``, ``bad_thread``, ``bad_reply_to``, ``bad_agent``, ``bad_pri``,
 ``bad_voice``, ``bad_task``, ``bad_answer``, ``bad_ask``, ``bad_status``,
 ``bad_result``, ``bad_close``, ``bad_read``. ``contract/vectors/validate.json``
-lists valid and invalid examples with their codes.
+lists valid and invalid examples with their codes, and
+``contract/vectors/answer.json`` the arbitration of answers of 1.1 with each
+reason of refusal. Requests an Inbox creates for its own agents are checked
+more strictly (``contract.CheckAsk``): a form must match its type, free
+text belongs to the forms that take it, and a multi-select or a question
+must offer what it names.
 
 Pairing
 =======
@@ -281,6 +487,9 @@ with:
         "features": ["ask", "result", "status", "voice"]}
      ]
    }
+
+A pairing entry may also carry ``contract`` (1.1), the version the device
+implements, and the reply names the Inbox's version in ``inbox.contract``.
 
 The proof is HMAC-SHA256, keyed with the normalised code, over
 ``"anet-inbox-pair/1"``, a zero byte, the device AID, a zero byte and the

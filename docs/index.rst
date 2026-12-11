@@ -1,5 +1,5 @@
 ============================
-ANet Inbox 0.1 documentation
+ANet Inbox 0.2 documentation
 ============================
 
 ANet Inbox connects the agents that run on a computer (Claude Code, MCP
@@ -48,26 +48,35 @@ Basic concepts
 
    topics/contract
    topics/devices
+   topics/routing
    topics/requests
    topics/tasks
    topics/delivery
    topics/members
 
 :doc:`topics/contract`
-    Contract 1.0: the capability calls and message kinds that every device
-    and Inbox exchange.
+    Contract 1.1: the capability calls and message kinds that every device
+    and Inbox exchange, and how each receiver's version is respected.
 
 :doc:`topics/devices`
-    The owner's device group, pairing, features and per-device limits.
+    The owner's device group, pairing, versions, features and per-device
+    limits.
+
+:doc:`topics/routing`
+    The owner's routing policy: switches, agent rules, quiet hours, the card
+    budget, masking of secrets and retention.
 
 :doc:`topics/requests`
-    Approvals and choices, risk, scopes, arbitration and expiry.
+    Approvals, confirmations, questions and choices; risk, scopes, grants,
+    arbitration and expiry.
 
 :doc:`topics/tasks`
-    Instructions sent from devices to agents, progress and results.
+    Tasks from devices and from agents, turns, progress, the owner's texts
+    and results.
 
 :doc:`topics/delivery`
-    The delivery queue, retries and receipts.
+    The delivery queue, held and coalesced entries, devices that fetch,
+    retries, receipts and retention.
 
 :doc:`topics/members`
     Several computers: a desktop that belongs to another Inbox, and the panel.

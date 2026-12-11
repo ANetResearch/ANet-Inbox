@@ -2,6 +2,46 @@
 Release notes
 =============
 
+0.2.0 (unreleased)
+==================
+
+Contract 1.1 and the owner's routing policy.
+
+* Contract 1.1, compatible with 1.0: the task object (title, application,
+  originating device, host, start, follow-up), lifecycle events and
+  percentage in ``status``, the request forms ``confirm``, ``plan``,
+  ``question``, ``multi``, ``questions`` and ``elicitation``, answers with
+  free text, several options or per-question values, and the surface that
+  answered (``via``). Every message is shaped for its receiver: devices of
+  contract 1.0, including today's card firmware, ANet Local and ANet One,
+  receive exactly what contract 1.0 defines. New JSON Schema for queries and
+  new test vectors for shaping and arbitration.
+* ``inbox.query/1`` gains ``hello`` (a device declares its version,
+  features, limits and name), ``tasks``, ``task`` and ``sync`` (devices
+  that fetch their messages instead of being called). The pairing entry
+  may name the device's version.
+* The routing policy: switches per device class and per device, rules per
+  agent thread and application, quiet hours (cards, 22:00 to 07:30, with
+  requests held until they end), a card budget with an hourly digest,
+  coalesced progress, provisional turns, follow-up tasks and a switch for
+  a content-free phone wake (delivered by a later version). Every
+  behaviour is a switch with a default; ``anet-inbox routing`` and
+  ``/v1/routing`` change them.
+* Arbitration of the new forms; answers from surfaces away from the
+  application allow at most medium risk; scope grants for a task or a time
+  allow later approvals of the same kind without asking, and can be listed
+  and revoked (``anet-inbox grants``).
+* Agent tasks declared by agents, with status, texts, results, the owner's
+  inbound texts and cancellation; turns of interactive sessions; owner
+  presence.
+* Secrets are masked in what agents send to devices (switch ``redact``).
+* Retention: content 30 days and the audit trail 90 days by default, both
+  switchable.
+* The database migrates in place; the previous version still opens a
+  migrated database.
+* The local interface and the command line gain the task list, the
+  routing policy, grants and queries of an upstream Inbox.
+
 0.1.0 (unreleased)
 ==================
 

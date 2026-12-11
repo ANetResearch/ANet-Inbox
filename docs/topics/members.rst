@@ -40,7 +40,15 @@ tells whether the answer decided the request (``accepted``) or arrived after
 another device's (``closed``, with ``by``).
 
 An upstream is not an owner device of the member: it cannot submit tasks or
-queries to it.
+queries to it. The member, being a device of the upstream's group, may
+query the upstream: ``POST /v1/upstreams/{aid}/query`` passes an
+``inbox.query/1`` call (for example ``{"op": "tasks"}``) through the
+member's node and returns the upstream's answer, so that a desktop
+application shows the upstream's tasks beside its own.
+
+A member registered as a desktop of contract 1.0, as ANet Local registers a
+Mac, receives from the upstream exactly what contract 1.0 defines; the
+fields of 1.1 reach it only after it declares 1.1 with ``hello``.
 
 The panel
 =========
@@ -51,7 +59,10 @@ risk first, decided ones for one more minute), the recent notices and
 results, and the upstreams. With ``since`` and ``wait`` the call returns as
 soon as anything changes. ``POST /v1/panel/answer`` answers a request;
 allowing a high-risk request requires ``"hold": true``, which the interface
-sets only after a press and hold. ``POST /v1/panel/send`` sends a one-line
+sets only after a press and hold. Besides ``choice``, the answer may carry
+the fields of contract 1.1 (``choices``, ``values``, ``text``, ``scope``,
+``until``, ``auth``) and ``via``: ``panel`` by default, ``remote-control``
+for an answer relayed from a phone, which may allow at most medium risk. ``POST /v1/panel/send`` sends a one-line
 instruction to this Inbox or to an upstream.
 
 ANet Local shows the panel in its menu bar and uses the change signal to wake

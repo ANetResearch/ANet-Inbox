@@ -24,8 +24,10 @@ answer.
    * - ``POST /v1/ask?wait=S``
      - Creates a request (fields as in :doc:`../topics/requests`: ``text``,
        ``risk``, ``category``, ``options``, ``deny``, ``scopes``, ``ttl_s``,
-       ``reason``, ``detail``, ``thread``, ``agent``, ``task_id``) and waits
-       up to ``wait`` seconds for the outcome.
+       ``reason``, ``detail``, ``preview``, ``thread``, ``agent``,
+       ``task_id``, ``source``, ``headless``; in 1.1 ``form``, ``free``,
+       ``multi``, ``questions``, ``default``, ``app`` and ``present``) and
+       waits up to ``wait`` seconds for the outcome.
    * - ``GET /v1/ask?id=ID&wait=S``
      - Reads a request and its outcome.
    * - ``POST /v1/ask/cancel``
@@ -51,14 +53,85 @@ answer.
        after ``wait`` seconds (at most 60).
    * - ``POST /v1/panel/answer``
      - Answers a request of this Inbox (``inbox`` empty) or of an upstream:
-       ``{"id", "inbox", "choice", "hold"}``. Returns the acknowledgement.
+       ``{"id", "inbox", "choice", "hold"}``, and in 1.1 ``choices``,
+       ``values``, ``text``, ``scope``, ``until``, ``auth``, ``via``.
+       Returns the acknowledgement.
    * - ``POST /v1/panel/send``
      - Sends an instruction: ``{"inbox", "text"}``.
    * - ``GET /v1/upstreams``, ``POST /v1/upstreams``,
        ``POST /v1/upstreams/remove``
      - The Inboxes this Inbox belongs to as a desktop device:
        ``{"aid", "name"}``.
+   * - ``POST /v1/upstreams/{aid}/query``
+     - Passes an ``inbox.query/1`` call to an upstream and returns its
+       answer (at most 20 seconds).
 
 The outcome of a request has ``state`` (``waiting``, ``allowed``,
-``denied``, ``chosen``, ``expired``, ``cancelled``), and for a decided
-request ``choice``, ``option``, ``scope`` and ``by``.
+``denied``, ``chosen``, ``expired``, ``cancelled``), ``expires``, and for a
+decided request ``choice``, ``option``, ``scope``, ``until`` and ``by``;
+in 1.1 also ``choices``, ``values`` (for question-like forms, per question
+the labels chosen or the free text), ``via`` and ``grant`` (the grant that
+allowed it without asking).
+
+Agent tasks
+===========
+
+See :doc:`../topics/tasks`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Endpoint
+     - Purpose
+   * - ``POST /v1/agent/tasks``
+     - Declares a task: ``thread``, ``agent``, ``app``, ``source``,
+       ``title``, ``source_ref``, ``headless``, ``provisional``,
+       ``visible_after_s``. Returns ``id``, ``fresh`` (false when the
+       source reference already had an open task), ``state`` and
+       ``provisional``.
+   * - ``POST /v1/agent/tasks/{id}/status``
+     - ``ev``, ``state``, ``step``, ``n``, ``of``, ``pct``.
+   * - ``POST /v1/agent/tasks/{id}/say``
+     - ``text``, ``pri``.
+   * - ``POST /v1/agent/tasks/{id}/finish``
+     - ``state``, ``text``, ``agent``.
+   * - ``GET /v1/agent/tasks/{id}/inbound?wait=S``
+     - ``inputs`` (the owner's texts not yet taken), ``state``, ``ended``.
+       Waits up to ``wait`` seconds (at most 600).
+   * - ``POST /v1/turns``
+     - A turn of an interactive session: ``event`` (``start``, ``stop``,
+       ``fail``, ``interrupt``, ``end``), ``source``, ``source_ref``,
+       ``thread``, ``agent``, ``app``, ``title``, ``text``, ``headless``.
+   * - ``POST /v1/presence``
+     - The owner is, or is no longer, at this computer: ``present``,
+       ``ttl_s`` (default 60, at most 600).
+
+The owner's tasks, policy and grants
+====================================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Endpoint
+     - Purpose
+   * - ``GET /v1/tasks?state=S&since=T&limit=N``
+     - Tasks: ``state`` ``open`` (default), ``ended`` or ``all``.
+   * - ``GET /v1/tasks/{id}``
+     - One task with its messages, requests and the owner's texts.
+   * - ``POST /v1/tasks/{id}/message``
+     - The owner's text to a task: ``{"text"}``. Returns ``id`` and
+       ``task`` (``input``, or ``accepted`` for a follow-up task).
+   * - ``POST /v1/tasks/{id}/cancel``
+     - Cancels a task.
+   * - ``GET /v1/routing``, ``POST /v1/routing``,
+       ``POST /v1/routing/reset``
+     - The routing policy (:doc:`../topics/routing`); ``POST`` takes a JSON
+       merge patch.
+   * - ``GET /v1/grants?all=1``, ``POST /v1/grants/revoke``
+     - The grants in force (all with ``all=1``); revoking one:
+       ``{"id"}``.
+
+``GET /v1/status`` also names the contract version and features of the
+Inbox (``contract``, ``features``).
