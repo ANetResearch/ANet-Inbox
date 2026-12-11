@@ -332,12 +332,18 @@ func TestLoopback(t *testing.T) {
 	// member of contract 1.0 (as ANet Local pairs a Mac).
 	for _, d := range []contract.PairDevice{
 		{AID: cardAID, Kind: contract.DeviceCard, Name: "Card", Features: []string{"ask"}},
-		{AID: phoneAID, Kind: contract.DevicePhone, Name: "iPhone", Features: []string{"ask"}},
+		{AID: phoneAID, Kind: contract.DevicePhone, Name: "iPhone", Features: []string{"ask"}, Contract: "1.1"},
 		{AID: macAID, Kind: contract.DeviceDesktop, Name: "Mac", Features: []string{"ask", "result", "status"}},
 	} {
 		if _, err := A.AddDevice(d, "local"); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if d, _, _ := A.Store().Device(phoneAID); d.Contract != "1.1" {
+		t.Fatalf("the version declared at pairing was not kept: %+v", d)
+	}
+	if d, _, _ := A.Store().Device(macAID); d.Contract != "" {
+		t.Fatalf("a member that declared no version: %+v", d)
 	}
 	if ok, _ := node.New(studio.node.dir).Allowed(cardAID); !ok {
 		t.Fatal("the card is not on the node's allow list")

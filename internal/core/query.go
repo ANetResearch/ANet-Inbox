@@ -197,9 +197,11 @@ func (c *Core) hello(caller store.Device, q contract.Query) (any, error) {
 	if q.Limits != nil {
 		l := *q.Limits
 		def := contract.DefaultLimits(d.Kind)
-		if l.Text <= 0 || l.Text > def.Text*8 || l.Detail < 0 || l.Detail > 1<<20 {
+		if l.Text <= 0 || l.Summary < 0 || l.Options < 0 || l.OptionBytes < 0 || l.Detail < 0 || l.Voice < 0 {
 			return nil, fail("bad_limits", "limits out of range")
 		}
+		// As at pairing: no more text than the device kind holds.
+		l.Text = min(l.Text, def.Text)
 		lim = l
 		maxRisk = min(maxRisk, max(l.MaxRisk, 0))
 	}

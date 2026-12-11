@@ -202,6 +202,9 @@ func (c *Core) AddDevice(d contract.PairDevice, via string) (store.Device, error
 		name = d.Kind + " " + d.AID[len(d.AID)-4:]
 	}
 	dev := store.Device{AID: d.AID, Kind: d.Kind, Name: name, Features: feats, Limits: lim, MaxRisk: lim.MaxRisk, Added: now(), Via: via}
+	if contract.ValidToken(d.Contract, 8) && strings.HasPrefix(d.Contract, "1.") {
+		dev.Contract = d.Contract
+	}
 	already, err := c.node.Allowed(d.AID)
 	if err != nil {
 		return dev, fail("node_unavailable", "%v", err)
