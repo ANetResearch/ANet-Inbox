@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -89,5 +90,53 @@ func TestStep(t *testing.T) {
 	}
 	if !contract.ValidToken("t-1", contract.MaxIDLen) {
 		t.Fatal("token")
+	}
+}
+
+func TestHookSettingsAddWhatTheUserLacks(t *testing.T) {
+	c, s := setup(t, "true")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p, err := s.hookSettings()
+	if err != nil || p == "" {
+		t.Fatalf("settings %q %v", p, err)
+	}
+	b, _ := os.ReadFile(p)
+	if !strings.Contains(string(b), "hook permission") || !strings.Contains(string(b), "hook todo") || !strings.Contains(string(b), `"async": true`) {
+		t.Fatalf("settings %s", b)
+	}
+	// The user's own hooks are not added twice.
+	user := filepath.Join(home, ".claude", "settings.json")
+	os.MkdirAll(filepath.Dir(user), 0o700)
+	os.WriteFile(user, []byte(`{"hooks":{"PermissionRequest":[{"matcher":"*","hooks":[{"type":"command","command":"/opt/x/anet-inbox hook permission"}]}]}}`), 0o600)
+	p, _ = s.hookSettings()
+	b, _ = os.ReadFile(p)
+	if strings.Contains(string(b), "hook permission") || !strings.Contains(string(b), "hook todo") {
+		t.Fatalf("with the user's permission hook %s", b)
+	}
+	os.WriteFile(user, []byte(`{"hooks":{"PermissionRequest":[{"hooks":[{"type":"command","command":"anet-inbox hook permission"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"anet-inbox hook todo"}]}]}}`), 0o600)
+	if p, _ := s.hookSettings(); p != "" {
+		t.Fatalf("nothing to add, got %s", p)
+	}
+	_ = c
+}
+
+func TestPlanToolsReplaceToolSteps(t *testing.T) {
+	c, s := setup(t, "true")
+	tk := task(t, c, "t-3", "release")
+	line := func(tool, input string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"tool_use","name":"` + tool + `","input":` + input + `}]}}` + "\n"
+	}
+	stream := line("TaskCreate", `{"subject":"Bump","description":"d"}`) + line("Bash", `{"command":"make test"}`) +
+		`{"type":"result","subtype":"success","result":"Done."}` + "\n"
+	out := s.readStream(tk, strings.NewReader(stream))
+	got, _, _ := c.Store().Task("t-3")
+	if out.state != "done" || (got.Progress != nil && strings.HasPrefix(got.Progress.Step, "Bash")) {
+		t.Fatalf("a tool step was reported after the plan began: %+v %+v", out, got.Progress)
+	}
+	tk2 := task(t, c, "t-4", "build")
+	s.readStream(tk2, strings.NewReader(line("Bash", `{"command":"make"}`)))
+	if got, _, _ := c.Store().Task("t-4"); got.Progress == nil || got.Progress.Step != "Bash: make" {
+		t.Fatalf("without a plan %+v", got.Progress)
 	}
 }

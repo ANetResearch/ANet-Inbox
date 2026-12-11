@@ -13,7 +13,6 @@ package scheduler
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
 	"github.com/ANetResearch/ANet-Inbox/internal/core"
+	"github.com/ANetResearch/ANet-Inbox/internal/hooks"
 	"github.com/ANetResearch/ANet-Inbox/internal/paths"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
@@ -302,35 +302,59 @@ func (s *Scheduler) env(t store.Task) []string {
 		"ANET_INBOX_AGENT="+s.cfg.Name)
 }
 
-// hookSettings writes the Claude Code settings that route the run's
-// permission requests to the Inbox, and returns their path. It returns ""
-// when the user's own settings already call the Inbox's hook (installed
-// with `anet-inbox hooks install claude`), so that a request is not asked
-// twice.
+// hookSettings writes the Claude Code settings that tie the run to its
+// task through the Inbox's hooks: permission requests go to the owner's
+// devices, and the agent's own plan (its task list) becomes milestones.
+// A hook the user's or the project's settings already run (installed with
+// `anet-inbox hooks install claude`) is left out, so that nothing is asked
+// or reported twice; the run's environment binds those to the task as
+// well. It returns "" when nothing is left to add.
 func (s *Scheduler) hookSettings() (string, error) {
 	home, _ := os.UserHomeDir()
+	have := map[string]bool{}
 	for _, p := range []string{
 		filepath.Join(home, ".claude", "settings.json"),
 		filepath.Join(home, ".claude", "settings.local.json"),
 		filepath.Join(s.cfg.Dir, ".claude", "settings.json"),
 		filepath.Join(s.cfg.Dir, ".claude", "settings.local.json"),
 	} {
-		if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, []byte("hook permission")) && bytes.Contains(b, []byte("anet-inbox")) {
-			return "", nil
+		for sub := range hooks.InstalledSubs(p) {
+			have[sub] = true
 		}
 	}
-	timeout := max(s.c.Config().HeadlessTTL, 60) + 60
-	settings := map[string]any{"hooks": map[string]any{
-		"PermissionRequest": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{
+	h := map[string]any{}
+	if !have["permission"] {
+		timeout := max(s.c.Config().HeadlessTTL, 60) + 60
+		h["PermissionRequest"] = []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{
 			"type": "command", "command": quote(s.exe) + " hook permission", "timeout": timeout,
-		}}}},
-	}}
-	b, _ := json.MarshalIndent(settings, "", "  ")
+		}}}}
+	}
+	if !have["todo"] {
+		h["PostToolUse"] = []any{map[string]any{"matcher": planTools, "hooks": []any{map[string]any{
+			"type": "command", "command": quote(s.exe) + " hook todo", "timeout": 10, "async": true,
+		}}}}
+	}
+	if len(h) == 0 {
+		return "", nil
+	}
+	b, _ := json.MarshalIndent(map[string]any{"hooks": h}, "", "  ")
 	p := filepath.Join(s.c.Layout().Run(), "scheduler-claude-settings.json")
 	if err := paths.WriteFileAtomic(p, append(b, '\n'), 0o600); err != nil {
 		return "", err
 	}
 	return p, nil
+}
+
+// planTools are Claude Code's tools for its own plan.
+const planTools = "TodoWrite|TaskCreate|TaskUpdate"
+
+func isPlanTool(name string) bool {
+	for _, t := range strings.Split(planTools, "|") {
+		if t == name {
+			return true
+		}
+	}
+	return false
 }
 
 // quote makes a path safe for the shell that runs hook commands.
@@ -367,6 +391,7 @@ func (s *Scheduler) readStream(t store.Task, r io.Reader) outcome {
 	var out outcome
 	last := "" // the agent's latest text, when no result line comes
 	var reported time.Time
+	planned := false
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	for sc.Scan() {
@@ -386,7 +411,10 @@ func (s *Scheduler) readStream(t store.Task, r io.Reader) outcome {
 						last = c.Text
 					}
 				case "tool_use":
-					if time.Since(reported) >= progressEvery {
+					// Once the agent keeps a plan, its milestones (reported by
+					// the plan hook) replace the steps of single tool calls.
+					planned = planned || isPlanTool(c.Name)
+					if !planned && time.Since(reported) >= progressEvery {
 						reported = time.Now()
 						s.c.Progress(t.ID, "running", step(c.Name, c.Input))
 					}
