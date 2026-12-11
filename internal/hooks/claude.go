@@ -391,6 +391,17 @@ func (h handler) question() {
 // maxPlanFile bounds a plan read from its file.
 const maxPlanFile = 64 << 10
 
+// planFile reports whether a path Claude Code names for a plan may be read:
+// a regular Markdown file, not a link, so that a plan path never makes the
+// hook read and send another file.
+func planFile(p string) bool {
+	if p == "" || !strings.EqualFold(filepath.Ext(p), ".md") {
+		return false
+	}
+	st, err := os.Lstat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
 // planApproval: PreToolUse for ExitPlanMode. Approved on a device: Claude
 // leaves plan mode; "Keep planning": Claude stays in plan mode and learns
 // why. Otherwise no decision: the terminal asks.
@@ -401,7 +412,7 @@ func (h handler) planApproval() {
 	}
 	json.Unmarshal(h.in.ToolInput, &pi)
 	plan := pi.Plan
-	if strings.TrimSpace(plan) == "" && pi.PlanFilePath != "" {
+	if strings.TrimSpace(plan) == "" && planFile(pi.PlanFilePath) {
 		if f, err := os.Open(pi.PlanFilePath); err == nil {
 			b, _ := io.ReadAll(io.LimitReader(f, maxPlanFile))
 			f.Close()

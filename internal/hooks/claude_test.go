@@ -252,9 +252,22 @@ func TestPlanApproval(t *testing.T) {
 	if o["permissionDecision"] != "allow" || o["updatedInput"].(map[string]any)["planFilePath"] != planFile {
 		t.Fatalf("approved %v", o)
 	}
-	// Without a plan to show, nothing is sent.
+	// Without a plan to show, nothing is sent; a plan path that is not a
+	// Markdown file, or is a link, is not read.
 	if out := run(lay, "plan-approval", with(common("PreToolUse"), "tool_name", "ExitPlanMode", "tool_input", map[string]any{})); out != "" {
 		t.Fatalf("no plan: %q", out)
+	}
+	secret := filepath.Join(t.TempDir(), "id_ed25519")
+	os.WriteFile(secret, []byte("not a plan\n"), 0o600)
+	link := filepath.Join(t.TempDir(), "plan.md")
+	os.Symlink(secret, link)
+	for _, p := range []string{secret, link} {
+		if out := run(lay, "plan-approval", with(common("PreToolUse"), "tool_name", "ExitPlanMode", "tool_input", map[string]any{"planFilePath": p})); out != "" {
+			t.Fatalf("read %s: %q", p, out)
+		}
+	}
+	if ps, _ := c.Store().PendingAsks(); len(ps) != 0 {
+		t.Fatal("a request was sent for a file that is not a plan")
 	}
 }
 
