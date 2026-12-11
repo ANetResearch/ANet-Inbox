@@ -1,5 +1,5 @@
 {
-  "contract": "ANet Inbox contract 1.0",
+  "contract": "ANet Inbox contract 1.1",
   "about": "Arguments of message.send/1 and whether a receiver accepts them. code is the error code of a refusal.",
   "cases": [
     {"name": "text", "valid": true,
@@ -25,6 +25,32 @@
     {"name": "unknown kind is accepted as text", "valid": true,
      "message": {"id": "m-000234", "kind": "sticker", "at": 1796800000, "text": "hello"}},
 
+    {"name": "1.1 status with a lifecycle event and the task object", "valid": true,
+     "message": {"id": "m-4kq2abcdefghijkl", "kind": "status", "at": 1796800130, "reply_to": "t-9x4cpd2m7q1rjv0z", "thread": "claude:anet-card", "agent": "Claude Code",
+                 "status": {"state": "running", "ev": "milestone", "step": "Run the host tests", "n": 3, "of": 5},
+                 "task": {"title": "Update the firmware version and run the tests", "app": "claude-code", "host": "ink-linux", "started": 1796800000}}},
+    {"name": "1.1 status with an event a later version defines", "valid": true,
+     "message": {"id": "m-4kq3abcdefghijkl", "kind": "status", "at": 1796800130, "reply_to": "t-9x4cpd2m7q1rjv0z", "status": {"state": "running", "ev": "paused"}}},
+    {"name": "1.1 question with free text and only the option that declines", "valid": true,
+     "message": {"id": "a-3f8qabcdefghijkm", "kind": "ask", "at": 1796800200, "reply_to": "t-9x4cpd2m7q1rjv0z", "thread": "claude:anet-card", "agent": "Claude Code", "pri": 2,
+                 "text": "What should the release be called?",
+                 "ask": {"type": "choice", "form": "question", "risk": 0, "expires": 1796802000, "free": 500, "options": ["Skip"], "deny": 0, "src": "hook:claude"}}},
+    {"name": "1.1 several questions", "valid": true,
+     "message": {"id": "a-3f8qabcdefghijkn", "kind": "ask", "at": 1796800200, "text": "Two questions about the release",
+                 "ask": {"type": "choice", "form": "questions", "risk": 0, "expires": 1796802000, "options": ["Answer", "Skip"], "deny": 1,
+                         "questions": [{"text": "Which channel?", "header": "Channel", "options": [{"label": "Stable"}, {"label": "Pre-release"}]},
+                                       {"text": "Release notes?", "header": "Notes", "free": 300}]}}},
+    {"name": "1.1 answer in free text without a choice", "valid": true,
+     "message": {"id": "m-000241", "kind": "answer", "at": 1796800260, "reply_to": "a-3f8qabcdefghijkm", "answer": {"text": "Pre-release, and do not promote it to latest", "via": "app"}}},
+    {"name": "1.1 answer with choices", "valid": true,
+     "message": {"id": "m-000242", "kind": "answer", "at": 1796800260, "reply_to": "a-3f8qabcdefghijko", "answer": {"choices": [0, 2], "via": "app"}}},
+    {"name": "1.1 answer with values", "valid": true,
+     "message": {"id": "m-000243", "kind": "answer", "at": 1796800260, "reply_to": "a-3f8qabcdefghijkn", "answer": {"choice": 0, "values": [["Pre-release"], ["Fixes the card budget."]]}}},
+    {"name": "1.1 answer from a surface a later version names", "valid": true,
+     "message": {"id": "m-000244", "kind": "answer", "at": 1796800260, "reply_to": "a-3f8qabcdefghijkl", "answer": {"choice": 1, "via": "car"}}},
+    {"name": "1.1 owner text to a task", "valid": true,
+     "message": {"id": "m-000245", "kind": "text", "at": 1796800300, "reply_to": "t-9x4cpd2m7q1rjv0z", "text": "Also update the release notes."}},
+
     {"name": "id too long", "valid": false, "code": "bad_id",
      "message": {"id": "m-0123456789012345678901", "kind": "text", "at": 1796800000, "text": "x"}},
     {"name": "id with a space", "valid": false, "code": "bad_id",
@@ -42,6 +68,12 @@
     {"name": "ask without expiry", "valid": false, "code": "bad_ask",
      "message": {"id": "a-3", "kind": "ask", "at": 1796800000, "text": "x", "ask": {"type": "approval", "risk": 0, "options": ["Allow once", "Deny"], "deny": 1}}},
     {"name": "priority out of range", "valid": false, "code": "bad_pri",
-     "message": {"id": "n-1", "kind": "notice", "at": 1796800000, "text": "x", "pri": 3}}
+     "message": {"id": "n-1", "kind": "notice", "at": 1796800000, "text": "x", "pri": 3}},
+    {"name": "1.1 a single option without free text", "valid": false, "code": "bad_ask",
+     "message": {"id": "a-4", "kind": "ask", "at": 1796800000, "text": "x", "ask": {"type": "choice", "form": "question", "risk": 0, "expires": 1796800300, "options": ["Skip"], "deny": 0}}},
+    {"name": "1.1 answer with neither choice nor text", "valid": false, "code": "bad_answer",
+     "message": {"id": "m-3", "kind": "answer", "at": 1796800000, "reply_to": "a-1", "answer": {"via": "app"}}},
+    {"name": "1.1 answer with a choice beyond the last option", "valid": false, "code": "bad_answer",
+     "message": {"id": "m-4", "kind": "answer", "at": 1796800000, "reply_to": "a-1", "answer": {"choices": [0, 9]}}}
   ]
 }

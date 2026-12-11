@@ -1,4 +1,4 @@
-// Package contract defines ANet Inbox contract 1.0.
+// Package contract defines ANet Inbox contract 1.1.
 //
 // The contract is the set of capability calls that ANet Card, ANetHi, the
 // desktop applications and every ANet Inbox node exchange through the anet
@@ -12,7 +12,21 @@
 // Receivers ignore fields they do not know. A device declares the kinds it
 // understands beyond text and notice (Features) when it is paired, and a
 // sender never sends a device a kind it did not declare.
+//
+// Version 1.1 adds only optional fields: the task object on messages about
+// a task, lifecycle events in status, request forms (confirmation, plan,
+// multi-select, questions with free text), and answer fields (choices,
+// values, the surface that answered). No enumerated field of 1.0 gains a
+// value, so a 1.0 receiver never meets a value it would refuse. An Inbox
+// shapes every message for its receiver (Shape): a receiver gets a 1.1 form
+// only when it declared the feature for it, and otherwise the 1.0 form it
+// has always received.
 package contract
+
+import "fmt"
+
+// Version is the version of the contract this package implements.
+const Version = "1.1"
 
 // Capabilities.
 const (
@@ -54,7 +68,16 @@ const (
 	FeatRead    = "read"    // exchanges read marks
 	FeatContext = "context" // answers context requests (phones)
 	FeatVoice   = "voice"   // accepts a voice attachment
+
+	// Contract 1.1.
+	FeatTask     = "task"     // reads the task object and receives the owner's texts sent from other devices
+	FeatQuestion = "question" // answers the forms question and questions (free text, several questions)
+	FeatMulti    = "multi"    // answers the form multi (several options)
+	FeatPull     = "pull"     // fetches its messages with inbox.query/1 "sync"; the Inbox does not call it
 )
+
+// DeviceFeatures are the features a device may declare.
+var DeviceFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatContext, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull}
 
 // Device kinds.
 const (
@@ -101,21 +124,52 @@ type Voice struct {
 }
 
 // Task carries the parameters of a task submitted to an agent, or an
-// operation on an existing one ("op":"cancel" with reply_to).
+// operation on an existing one ("op":"cancel" with reply_to). In 1.1 the
+// same object, with title, app, from, host, started and after, describes
+// the task that a status, result, ask or text is about.
 type Task struct {
 	Trust *int     `json:"trust,omitempty"` // 0–3, the ANetHi trust levels T0–T3
 	Due   int64    `json:"due,omitempty"`   // Unix seconds, 0 for none
 	Op    string   `json:"op,omitempty"`    // "cancel"
 	Ctx   []string `json:"ctx,omitempty"`   // context references (ANetHi)
+
+	Title   string `json:"title,omitempty"`   // at most MaxTitleBytes
+	App     string `json:"app,omitempty"`     // claude-code, anet-one, mcp, cli, scheduler
+	From    string `json:"from,omitempty"`    // the name of the device that submitted the task
+	Host    string `json:"host,omitempty"`    // the name of the Inbox that owns the task
+	Started int64  `json:"started,omitempty"` // Unix seconds
+	After   string `json:"after,omitempty"`   // the ended task this one follows up
 }
 
-// Status reports the progress of a task.
+// Apps that own agent tasks (task.app).
+const (
+	AppClaudeCode = "claude-code"
+	AppANetOne    = "anet-one"
+	AppMCP        = "mcp"
+	AppCLI        = "cli"
+	AppScheduler  = "scheduler"
+)
+
+// Status reports the progress of a task. Ev, Pct and Ask are 1.1; the
+// six states are those of 1.0.
 type Status struct {
 	State string `json:"state"` // queued, running, waiting, done, failed, cancelled
 	Step  string `json:"step,omitempty"`
 	N     int    `json:"n,omitempty"`
 	Of    int    `json:"of,omitempty"`
+	Ev    string `json:"ev,omitempty"`  // started, step, milestone, waiting, resumed
+	Pct   *int   `json:"pct,omitempty"` // 0–100
+	Ask   string `json:"ask,omitempty"` // with ev "waiting": the request the task waits for
 }
+
+// Lifecycle events of a task (status.ev).
+const (
+	EvStarted   = "started"
+	EvStep      = "step"
+	EvMilestone = "milestone"
+	EvWaiting   = "waiting"
+	EvResumed   = "resumed"
+)
 
 // Result ends a task. More is true when the full result exceeds what the
 // receiving device can store; owner devices with a larger limit can fetch it.
@@ -138,16 +192,91 @@ type Ask struct {
 	Reason   string   `json:"reason,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
 	Preview  string   `json:"preview,omitempty"`
+
+	// Contract 1.1.
+	Form      string     `json:"form,omitempty"`      // confirm, plan, question, multi, questions, elicitation
+	Free      int        `json:"free,omitempty"`      // the longest free-text answer, bytes (0: none)
+	Multi     *Range     `json:"multi,omitempty"`     // form multi: how many options may be chosen
+	Questions []Question `json:"questions,omitempty"` // form questions
+	Default   *int       `json:"default,omitempty"`   // the option the agent applies when it ends the request itself
+	Src       string     `json:"src,omitempty"`       // hook:claude, anet-one, mcp, cli, peer:<label>
+	Quiet     bool       `json:"quiet,omitempty"`     // deliver without an alert (quiet hours)
 }
 
-// Answer decides an ask (reply_to names it).
+// Forms of a request (ask.form). The type stays a 1.0 type: confirm and
+// plan are approvals; question, multi, questions and elicitation are
+// choices.
+const (
+	FormConfirm     = "confirm"
+	FormPlan        = "plan"
+	FormQuestion    = "question"
+	FormMulti       = "multi"
+	FormQuestions   = "questions"
+	FormElicitation = "elicitation"
+)
+
+// Forms are the forms of contract 1.1.
+var Forms = []string{FormConfirm, FormPlan, FormQuestion, FormMulti, FormQuestions, FormElicitation}
+
+// Range bounds the number of options of a multi-select answer.
+type Range struct {
+	Min int `json:"min"`
+	Max int `json:"max"`
+}
+
+// Question is one question of the form questions.
+type Question struct {
+	Text    string    `json:"text"`
+	Header  string    `json:"header,omitempty"` // at most MaxHeaderRunes characters
+	Options []QOption `json:"options,omitempty"`
+	Multi   bool      `json:"multi,omitempty"`
+	Free    int       `json:"free,omitempty"`
+}
+
+// QOption is a suggested answer of a question.
+type QOption struct {
+	Label string `json:"label"`
+	Desc  string `json:"desc,omitempty"`
+}
+
+// Answer decides an ask (reply_to names it). Choices, Values and Via are
+// 1.1; in 1.1 Choice may be left out by an answer that carries free text,
+// choices or values instead.
 type Answer struct {
-	Choice *int   `json:"choice"`
-	Scope  string `json:"scope,omitempty"`
-	Until  int64  `json:"until,omitempty"` // for scope "timed"
-	Hold   bool   `json:"hold,omitempty"`  // the device confirmed a press-and-hold
-	Auth   string `json:"auth,omitempty"`  // "none" or "device" (Face ID, Touch ID, Windows Hello)
-	Text   string `json:"text,omitempty"`
+	Choice  *int       `json:"choice,omitempty"`
+	Scope   string     `json:"scope,omitempty"`
+	Until   int64      `json:"until,omitempty"` // for scope "timed"
+	Hold    bool       `json:"hold,omitempty"`  // the device confirmed a press-and-hold
+	Auth    string     `json:"auth,omitempty"`  // "none" or "device" (Face ID, Touch ID, Windows Hello)
+	Text    string     `json:"text,omitempty"`
+	Choices []int      `json:"choices,omitempty"` // form multi: the options chosen
+	Values  [][]string `json:"values,omitempty"`  // form questions: per question, the labels chosen or the free text
+	Via     string     `json:"via,omitempty"`     // the surface that answered
+}
+
+// Surfaces an answer comes from (answer.via).
+const (
+	ViaApp           = "app"
+	ViaNotification  = "notification"
+	ViaWidget        = "widget"
+	ViaWatch         = "watch"
+	ViaLiveActivity  = "live-activity"
+	ViaCard          = "card"
+	ViaPanel         = "panel"
+	ViaRemoteControl = "remote-control"
+)
+
+// RemoteSurface reports whether an answer from via was given away from the
+// application itself (a lock screen, a notification, a widget, a watch, a
+// Live Activity, ANet One's mobile remote control). Such an answer may
+// allow at most medium risk, for this once. A surface this contract does
+// not name counts as remote.
+func RemoteSurface(via string) bool {
+	switch via {
+	case "", ViaApp, ViaCard, ViaPanel:
+		return false
+	}
+	return true
 }
 
 // Close tells a device that an ask it holds is no longer open.
@@ -196,7 +325,7 @@ func (m *Message) Priority() int {
 type Ack struct {
 	ID       string `json:"id"`
 	State    string `json:"state"`              // "delivered" or "read"
-	Task     string `json:"task,omitempty"`     // for kind task: accepted, queued, refused
+	Task     string `json:"task,omitempty"`     // for kind task, text, voice, quick: accepted, input, cancelled, refused
 	Accepted *bool  `json:"accepted,omitempty"` // for kind answer: the result of arbitration
 	Reason   string `json:"reason,omitempty"`
 	By       string `json:"by,omitempty"`
@@ -213,7 +342,14 @@ const (
 	ReasonBadChoice       = "bad_choice"
 	ReasonUnknown         = "unknown_request"
 	ReasonNoAgent         = "no_agent"
-	ReasonNoTranscript    = "no_transcript" // a voice message without text: the Inbox cannot hand it to an agent"
+	ReasonNoTranscript    = "no_transcript" // a voice message without text: the Inbox cannot hand it to an agent
+
+	// Contract 1.1.
+	ReasonRemoteSurface = "remote_surface" // allowing high risk from a surface away from the application
+	ReasonTextRequired  = "text_required"  // the request asks for free text and the answer has none
+	ReasonBadValues     = "bad_values"     // choices or values that the request does not offer
+	ReasonTextTooLong   = "text_too_long"  // free text longer than the request allows
+	ReasonTaskEnded     = "task_ended"     // a message to a task that has ended, with follow-ups switched off
 )
 
 // PairDevice is one device that joins the owner's device group.
@@ -223,6 +359,7 @@ type PairDevice struct {
 	Name     string   `json:"name"`
 	Features []string `json:"features,omitempty"`
 	Limits   *Limits  `json:"limits,omitempty"`
+	Contract string   `json:"contract,omitempty"` // the contract version the device implements; "" is 1.0
 }
 
 // PairArgs is the argument object of inbox.pair/1. Devices[0] is the caller;
@@ -244,7 +381,42 @@ type PairInbox struct {
 	AID      string   `json:"aid"`
 	Name     string   `json:"name"`
 	Features []string `json:"features"`
+	Contract string   `json:"contract,omitempty"`
 }
 
 // InboxFeatures are the features an Inbox node implements.
-var InboxFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatVoice}
+var InboxFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull}
+
+// Query is the argument object of inbox.query/1. Op selects the operation;
+// the other fields belong to the operations that name them.
+type Query struct {
+	Op     string `json:"op"`               // agents, pending, messages, get, devices; 1.1: tasks, task, sync, hello
+	Thread string `json:"thread,omitempty"` // messages
+	Before int64  `json:"before,omitempty"` // messages: received before this time (0: the newest)
+	Limit  int    `json:"limit,omitempty"`  // messages, tasks: at most 50
+	ID     string `json:"id,omitempty"`     // get, task
+
+	State string `json:"state,omitempty"` // tasks: open (default), ended, all
+	Since int64  `json:"since,omitempty"` // tasks: updated at or after (Unix seconds); sync: the cursor of the previous answer
+
+	// hello: what the caller (or, for a registrar, a device it registered)
+	// declares. Features replace the declared set; the highest risk can
+	// only be lowered.
+	AID      string   `json:"aid,omitempty"`
+	Contract string   `json:"contract,omitempty"`
+	Features []string `json:"features,omitempty"`
+	Limits   *Limits  `json:"limits,omitempty"`
+	Name     string   `json:"name,omitempty"`
+}
+
+// AtLeast reports whether the contract version v ("1.1", "" for 1.0) is
+// at least want.
+func AtLeast(v, want string) bool {
+	if v == "" {
+		v = "1.0"
+	}
+	var a, b, c, d int
+	fmt.Sscanf(v, "%d.%d", &a, &b)
+	fmt.Sscanf(want, "%d.%d", &c, &d)
+	return a > c || a == c && b >= d
+}

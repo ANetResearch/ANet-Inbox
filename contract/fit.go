@@ -65,7 +65,9 @@ func Fits(a *Ask, l Limits) bool { return len(a.Options) <= l.Options }
 // Fit returns a copy of m shaped for a device with limits l. The title is
 // folded into the text where the device keeps no details; an ask loses
 // reason, detail and preview, and its scopes shrink to once, on a device that
-// cannot show them. Fit does not drop options: check Fits first.
+// cannot show them. Fit does not drop options: check Fits first. The 1.1
+// fields are kept within their contract limits: the task title, a status
+// step, the header and descriptions of questions.
 func Fit(m Message, l Limits) Message {
 	out := m
 	text := m.Text
@@ -95,7 +97,39 @@ func Fit(m Message, l Limits) Message {
 			a.Reason, a.Detail, a.Preview = Clip(a.Reason, l.Detail), Clip(a.Detail, l.Detail), Clip(a.Preview, l.Detail)
 			a.Scopes = slices.Clone(ScopesOf(m.Ask))
 		}
+		a.Free = min(max(a.Free, 0), MaxFree)
+		if len(a.Questions) > 0 {
+			qs := make([]Question, 0, min(len(a.Questions), MaxQuestions))
+			for _, q := range a.Questions[:min(len(a.Questions), MaxQuestions)] {
+				q.Text = Clip(q.Text, l.Text)
+				q.Header = clipRunes(cleanHeader(q.Header), MaxHeaderRunes)
+				q.Free = min(max(q.Free, 0), MaxFree)
+				opts := make([]QOption, 0, len(q.Options))
+				for _, o := range q.Options[:min(len(q.Options), MaxQuestionOptions)] {
+					o.Desc = Clip(o.Desc, l.Detail)
+					opts = append(opts, o)
+				}
+				q.Options = opts
+				qs = append(qs, q)
+			}
+			a.Questions = qs
+		}
 		out.Ask = &a
+	}
+	if m.Task != nil {
+		t := *m.Task
+		t.Title = Clip(t.Title, MaxTitleBytes)
+		t.From, t.Host = Clip(t.From, MaxNameBytes), Clip(t.Host, MaxNameBytes)
+		out.Task = &t
+	}
+	if m.Status != nil {
+		s := *m.Status
+		s.Step = Clip(s.Step, min(MaxStepBytes, l.Text))
+		if s.Pct != nil && (*s.Pct < 0 || *s.Pct > 100) {
+			p := min(max(*s.Pct, 0), 100)
+			s.Pct = &p
+		}
+		out.Status = &s
 	}
 	if m.Close != nil && l.Detail == 0 {
 		c := *m.Close
@@ -103,6 +137,15 @@ func Fit(m Message, l Limits) Message {
 		out.Close = &c
 	}
 	return out
+}
+
+// clipRunes shortens s to at most n characters.
+func clipRunes(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:n])
 }
 
 // Plain turns an agent's Markdown into plain text for small screens: code

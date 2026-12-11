@@ -25,7 +25,7 @@ func bad(code, format string, args ...any) error {
 	return &Error{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
-// Hard limits of contract 1.0, independent of the receiving device.
+// Hard limits of the contract, independent of the receiving device.
 const (
 	MaxIDLen      = 23   // a card stores the id in 24 bytes with its terminator
 	MaxThreadLen  = 32   // thread names
@@ -34,6 +34,15 @@ const (
 	MaxOptions    = 8
 	MaxDetailByte = 4096
 	MaxTTL        = 24 * 60 * 60 // longest life of an ask, seconds
+
+	// Contract 1.1.
+	MaxTitleBytes      = 120  // task.title
+	MaxStepBytes       = 80   // status.step of a lifecycle event
+	MaxFree            = 2000 // ask.free and a question's free
+	MaxQuestions       = 4    // ask.questions
+	MaxQuestionOptions = 4    // options of one question
+	MaxHeaderRunes     = 12   // a question's header
+	MaxLabelBytes      = 64   // a question's option label: answers name it in full
 )
 
 // ValidToken reports whether s is a non-empty identifier of at most max
@@ -102,8 +111,8 @@ func Validate(m *Message) error {
 		if m.ReplyTo == "" {
 			return bad("bad_answer", "an answer needs reply_to")
 		}
-		if m.Answer == nil || m.Answer.Choice == nil || *m.Answer.Choice < 0 || *m.Answer.Choice >= MaxOptions {
-			return bad("bad_answer", "an answer needs a choice")
+		if err := validateAnswer(m.Answer); err != nil {
+			return err
 		}
 		if s := m.Answer.Scope; s != "" && s != ScopeOnce && s != ScopeTask && s != ScopeTimed {
 			return bad("bad_answer", "unknown scope %q", s)
@@ -138,7 +147,47 @@ func Validate(m *Message) error {
 	return nil
 }
 
-// ValidateAsk checks the ask object of an ask message.
+// validateAnswer checks the shape of an answer. Whether its choice, choices,
+// values and text suit the request is decided by the Inbox (Judge). In 1.1
+// an answer may leave out choice when it carries choices, values or text.
+func validateAnswer(a *Answer) error {
+	if a == nil {
+		return bad("bad_answer", "an answer needs a choice")
+	}
+	if a.Choice == nil && len(a.Choices) == 0 && len(a.Values) == 0 && a.Text == "" {
+		return bad("bad_answer", "an answer needs a choice")
+	}
+	if a.Choice != nil && (*a.Choice < 0 || *a.Choice >= MaxOptions) {
+		return bad("bad_answer", "an answer needs a choice")
+	}
+	if len(a.Choices) > MaxOptions {
+		return bad("bad_answer", "at most %d choices", MaxOptions)
+	}
+	for _, c := range a.Choices {
+		if c < 0 || c >= MaxOptions {
+			return bad("bad_answer", "choices must name options")
+		}
+	}
+	if len(a.Values) > MaxQuestions {
+		return bad("bad_answer", "at most %d values", MaxQuestions)
+	}
+	for _, v := range a.Values {
+		if len(v) > MaxOptions {
+			return bad("bad_answer", "at most %d values per question", MaxOptions)
+		}
+		for _, s := range v {
+			if !utf8.ValidString(s) || len(s) > MaxFree {
+				return bad("bad_answer", "a value is UTF-8 of at most %d bytes", MaxFree)
+			}
+		}
+	}
+	return nil
+}
+
+// ValidateAsk checks the ask object of an ask message against the rules a
+// receiver applies. It does not refuse 1.1 fields with values it does not
+// know: a receiver treats them as absent. CheckAsk applies the stricter
+// rules for an Inbox that creates a request.
 func ValidateAsk(a *Ask) error {
 	if a == nil {
 		return bad("bad_ask", "ask object missing")
@@ -158,7 +207,13 @@ func ValidateAsk(a *Ask) error {
 	if a.Expires <= 0 {
 		return bad("bad_ask", "expires is required")
 	}
-	if len(a.Options) < 2 || len(a.Options) > MaxOptions {
+	// A request that takes free text may offer a single option, the one
+	// that declines (1.1).
+	least := 2
+	if a.Free > 0 {
+		least = 1
+	}
+	if len(a.Options) < least || len(a.Options) > MaxOptions {
 		return bad("bad_ask", "2–%d options", MaxOptions)
 	}
 	for _, o := range a.Options {
@@ -182,6 +237,90 @@ func ValidateAsk(a *Ask) error {
 	}
 	if len(a.Detail) > MaxDetailByte || len(a.Preview) > MaxDetailByte || len(a.Reason) > MaxDetailByte {
 		return bad("bad_ask", "detail, preview and reason are at most %d bytes", MaxDetailByte)
+	}
+	return nil
+}
+
+// CheckAsk applies the rules of contract 1.1 for a request that an Inbox
+// creates, in addition to ValidateAsk: a known form that suits the type,
+// free text within MaxFree, a multi-select range within the options, and
+// at most MaxQuestions questions with at most MaxQuestionOptions options.
+func CheckAsk(a *Ask) error {
+	if err := ValidateAsk(a); err != nil {
+		return err
+	}
+	switch a.Form {
+	case "":
+	case FormConfirm, FormPlan:
+		if a.Type != AskApproval {
+			return bad("bad_ask", "the form %s is an approval", a.Form)
+		}
+	case FormQuestion, FormMulti, FormQuestions, FormElicitation:
+		if a.Type != AskChoice {
+			return bad("bad_ask", "the form %s is a choice", a.Form)
+		}
+	default:
+		return bad("bad_ask", "unknown form %q", a.Form)
+	}
+	if a.Free < 0 || a.Free > MaxFree {
+		return bad("bad_ask", "free must be 0–%d", MaxFree)
+	}
+	if a.Free > 0 && a.Form != FormQuestion && a.Form != FormMulti && a.Form != FormElicitation {
+		return bad("bad_ask", "free text needs the form question, multi or elicitation")
+	}
+	if a.Form == FormMulti {
+		choosable := len(a.Options) - 1 // every option but the one that declines
+		if a.Multi == nil || a.Multi.Min < 1 || a.Multi.Max < a.Multi.Min || a.Multi.Max > choosable {
+			return bad("bad_ask", "multi needs 1 <= min <= max <= %d", choosable)
+		}
+	} else if a.Multi != nil {
+		return bad("bad_ask", "multi needs the form multi")
+	}
+	if a.Form == FormQuestions {
+		if len(a.Questions) < 1 || len(a.Questions) > MaxQuestions {
+			return bad("bad_ask", "1–%d questions", MaxQuestions)
+		}
+		for _, q := range a.Questions {
+			if err := checkQuestion(q); err != nil {
+				return err
+			}
+		}
+	} else if len(a.Questions) > 0 {
+		return bad("bad_ask", "questions need the form questions")
+	}
+	if a.Default != nil && (*a.Default < 0 || *a.Default >= len(a.Options)) {
+		return bad("bad_ask", "default must name an option")
+	}
+	for _, o := range a.Options {
+		if utf8.RuneCountInString(o) > MaxTextRunes {
+			return bad("bad_ask", "an option is too long")
+		}
+	}
+	return nil
+}
+
+func checkQuestion(q Question) error {
+	if strings.TrimSpace(q.Text) == "" || !utf8.ValidString(q.Text) || utf8.RuneCountInString(q.Text) > MaxTextRunes {
+		return bad("bad_ask", "a question needs text")
+	}
+	if utf8.RuneCountInString(q.Header) > MaxHeaderRunes {
+		return bad("bad_ask", "a header is at most %d characters", MaxHeaderRunes)
+	}
+	if q.Free < 0 || q.Free > MaxFree {
+		return bad("bad_ask", "free must be 0–%d", MaxFree)
+	}
+	if len(q.Options) > MaxQuestionOptions || (len(q.Options) < 2 && q.Free == 0) {
+		return bad("bad_ask", "a question offers 2–%d options, or free text", MaxQuestionOptions)
+	}
+	seen := map[string]bool{}
+	for _, o := range q.Options {
+		if strings.TrimSpace(o.Label) == "" || len(o.Label) > MaxLabelBytes || seen[o.Label] {
+			return bad("bad_ask", "option labels are distinct, non-empty and at most %d bytes", MaxLabelBytes)
+		}
+		seen[o.Label] = true
+		if len(o.Desc) > MaxDetailByte {
+			return bad("bad_ask", "an option description is at most %d bytes", MaxDetailByte)
+		}
 	}
 	return nil
 }

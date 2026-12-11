@@ -1,109 +1,624 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ANetResearch/ANet-Inbox/contract/schema/message.schema.json",
-  "title": "ANet Inbox contract 1.0: the argument object of message.send/1",
-  "description": "Receivers ignore unknown fields and treat an unknown kind as text. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at) are in contract/validate.go.",
+  "title": "ANet Inbox contract 1.1: the argument object of message.send/1",
+  "description": "Receivers ignore unknown fields and treat an unknown kind as text. The fields marked 1.1 are optional; a receiver treats a 1.1 field whose value it does not know as absent. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at, the forms and their types, the bounds of multi) are in contract/validate.go (ValidateAsk, CheckAsk).",
   "type": "object",
-  "required": ["id", "kind", "at"],
+  "required": [
+    "id",
+    "kind",
+    "at"
+  ],
   "properties": {
-    "id": { "$ref": "#/$defs/id" },
-    "kind": { "type": "string", "minLength": 1 },
-    "at": { "type": "integer", "minimum": 1 },
-    "text": { "type": "string", "maxLength": 4000 },
-    "reply_to": { "$ref": "#/$defs/id" },
-    "thread": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,32}$" },
-    "agent": { "type": "string", "maxLength": 32 },
-    "pri": { "enum": [0, 1, 2] },
-    "title": { "type": "string" },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "kind": {
+      "type": "string",
+      "minLength": 1
+    },
+    "at": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "reply_to": {
+      "$ref": "#/$defs/id"
+    },
+    "thread": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,32}$"
+    },
+    "agent": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "pri": {
+      "enum": [
+        0,
+        1,
+        2
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
     "voice": {
       "type": "object",
       "properties": {
-        "fmt": { "type": "string" },
-        "rate": { "type": "integer", "minimum": 0 },
-        "ms": { "type": "integer", "minimum": 0 }
+        "fmt": {
+          "type": "string"
+        },
+        "rate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ms": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "task": {
       "type": "object",
       "properties": {
-        "trust": { "type": "integer", "minimum": 0, "maximum": 3 },
-        "due": { "type": "integer", "minimum": 0 },
-        "op": { "enum": ["cancel"] },
-        "ctx": { "type": "array", "items": { "type": "string" } }
-      }
+        "trust": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "due": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "op": {
+          "enum": [
+            "cancel"
+          ]
+        },
+        "ctx": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "1.1. At most 120 bytes."
+        },
+        "app": {
+          "type": "string",
+          "examples": [
+            "claude-code",
+            "anet-one",
+            "mcp",
+            "cli",
+            "scheduler"
+          ],
+          "description": "1.1. One of the examples; a receiver treats another value as absent."
+        },
+        "from": {
+          "type": "string",
+          "description": "1.1. The name of the device that submitted the task."
+        },
+        "host": {
+          "type": "string",
+          "description": "1.1. The name of the Inbox that owns the task."
+        },
+        "started": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "1.1. Unix seconds."
+        },
+        "after": {
+          "$ref": "#/$defs/id",
+          "description": "1.1. The ended task this one follows up."
+        }
+      },
+      "description": "1.0: the parameters of kind task (trust, due, op, ctx). 1.1: on any message about a task, the task object."
     },
     "status": {
       "type": "object",
-      "required": ["state"],
+      "required": [
+        "state"
+      ],
       "properties": {
-        "state": { "enum": ["queued", "running", "waiting", "done", "failed", "cancelled"] },
-        "step": { "type": "string" },
-        "n": { "type": "integer", "minimum": 0 },
-        "of": { "type": "integer", "minimum": 0 }
+        "state": {
+          "enum": [
+            "queued",
+            "running",
+            "waiting",
+            "done",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "step": {
+          "type": "string",
+          "description": "At most 80 bytes in 1.1."
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "of": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ev": {
+          "type": "string",
+          "examples": [
+            "started",
+            "step",
+            "milestone",
+            "waiting",
+            "resumed"
+          ],
+          "description": "1.1. The lifecycle event: one of the examples; a receiver treats another value as absent."
+        },
+        "pct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "1.1."
+        },
+        "ask": {
+          "$ref": "#/$defs/id",
+          "description": "1.1. With ev waiting: the request the task waits for."
+        }
       }
     },
     "result": {
       "type": "object",
-      "required": ["state"],
+      "required": [
+        "state"
+      ],
       "properties": {
-        "state": { "enum": ["done", "failed", "cancelled"] },
-        "more": { "type": "boolean" }
+        "state": {
+          "enum": [
+            "done",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "more": {
+          "type": "boolean"
+        }
       }
     },
     "ask": {
       "type": "object",
-      "required": ["type", "risk", "expires", "options", "deny"],
+      "required": [
+        "type",
+        "risk",
+        "expires",
+        "options",
+        "deny"
+      ],
       "properties": {
-        "type": { "enum": ["approval", "choice", "context"] },
-        "risk": { "enum": [0, 1, 2] },
-        "kind": { "enum": ["p0raw"] },
-        "category": { "enum": ["read", "exec", "write", "delete", "send", "calendar", "files", "pay", "other"] },
-        "expires": { "type": "integer", "minimum": 1 },
-        "options": { "type": "array", "minItems": 2, "maxItems": 8, "items": { "type": "string", "minLength": 1 } },
-        "deny": { "type": "integer", "minimum": 0, "maximum": 7 },
-        "scopes": { "type": "array", "items": { "enum": ["once", "task", "timed"] } },
-        "reason": { "type": "string" },
-        "detail": { "type": "string", "maxLength": 4096 },
-        "preview": { "type": "string" }
+        "type": {
+          "enum": [
+            "approval",
+            "choice",
+            "context"
+          ]
+        },
+        "risk": {
+          "enum": [
+            0,
+            1,
+            2
+          ]
+        },
+        "kind": {
+          "enum": [
+            "p0raw"
+          ]
+        },
+        "category": {
+          "enum": [
+            "read",
+            "exec",
+            "write",
+            "delete",
+            "send",
+            "calendar",
+            "files",
+            "pay",
+            "other"
+          ]
+        },
+        "expires": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "2–8 options; 1.1: a request with free > 0 may offer only the option that declines."
+        },
+        "deny": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "once",
+              "task",
+              "timed"
+            ]
+          }
+        },
+        "reason": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "preview": {
+          "type": "string"
+        },
+        "form": {
+          "type": "string",
+          "examples": [
+            "confirm",
+            "plan",
+            "question",
+            "multi",
+            "questions",
+            "elicitation"
+          ],
+          "description": "1.1. confirm and plan are approvals; the others are choices. A receiver treats another value as absent and shows the request by its type."
+        },
+        "free": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000,
+          "description": "1.1. The longest free-text answer in bytes; 0 for none."
+        },
+        "multi": {
+          "type": "object",
+          "required": [
+            "min",
+            "max"
+          ],
+          "properties": {
+            "min": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "description": "1.1. Form multi: how many options may be chosen."
+        },
+        "questions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "description": "1.1. Form questions.",
+          "items": {
+            "$ref": "#/$defs/question"
+          }
+        },
+        "default": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7,
+          "description": "1.1. The option the agent applies when it ends the request itself."
+        },
+        "src": {
+          "type": "string",
+          "description": "1.1. hook:claude, anet-one, mcp, cli or peer:<label>."
+        },
+        "quiet": {
+          "type": "boolean",
+          "description": "1.1. Deliver without an alert."
+        }
       }
     },
     "answer": {
       "type": "object",
-      "required": ["choice"],
+      "required": [],
       "properties": {
-        "choice": { "type": "integer", "minimum": 0 },
-        "scope": { "enum": ["once", "task", "timed"] },
-        "until": { "type": "integer", "minimum": 0 },
-        "hold": { "type": "boolean" },
-        "auth": { "enum": ["none", "device"] },
-        "text": { "type": "string" }
-      }
+        "choice": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "scope": {
+          "enum": [
+            "once",
+            "task",
+            "timed"
+          ]
+        },
+        "until": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hold": {
+          "type": "boolean"
+        },
+        "auth": {
+          "enum": [
+            "none",
+            "device"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "choices": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7
+          },
+          "description": "1.1. Form multi."
+        },
+        "values": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "maxLength": 2000
+            }
+          },
+          "description": "1.1. Form questions: per question, the labels chosen or the free text."
+        },
+        "via": {
+          "type": "string",
+          "examples": [
+            "app",
+            "notification",
+            "widget",
+            "watch",
+            "live-activity",
+            "card",
+            "panel",
+            "remote-control"
+          ],
+          "description": "1.1. The surface that answered; a value not among the examples counts as a remote surface."
+        }
+      },
+      "description": "1.0 requires choice. 1.1 accepts an answer without choice when it carries choices, values or text.",
+      "anyOf": [
+        {
+          "required": [
+            "choice"
+          ]
+        },
+        {
+          "required": [
+            "choices"
+          ]
+        },
+        {
+          "required": [
+            "values"
+          ]
+        },
+        {
+          "required": [
+            "text"
+          ]
+        }
+      ]
     },
     "close": {
       "type": "object",
-      "required": ["reason"],
+      "required": [
+        "reason"
+      ],
       "properties": {
-        "reason": { "enum": ["answered", "expired", "cancelled", "superseded"] },
-        "by": { "type": "string" },
-        "choice": { "type": "integer", "minimum": 0 }
+        "reason": {
+          "enum": [
+            "answered",
+            "expired",
+            "cancelled",
+            "superseded"
+          ]
+        },
+        "by": {
+          "type": "string"
+        },
+        "choice": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     },
     "read": {
       "type": "object",
-      "required": ["upto"],
-      "properties": { "upto": { "$ref": "#/$defs/id" } }
+      "required": [
+        "upto"
+      ],
+      "properties": {
+        "upto": {
+          "$ref": "#/$defs/id"
+        }
+      }
     }
   },
   "allOf": [
-    { "if": { "properties": { "kind": { "const": "ask" } } }, "then": { "required": ["text", "ask"] } },
-    { "if": { "properties": { "kind": { "const": "answer" } } }, "then": { "required": ["reply_to", "answer"] } },
-    { "if": { "properties": { "kind": { "const": "task" } }, "not": { "required": ["task"] } }, "then": { "required": ["text"] } },
-    { "if": { "properties": { "kind": { "const": "status" } } }, "then": { "required": ["reply_to", "status"] } },
-    { "if": { "properties": { "kind": { "const": "result" } } }, "then": { "required": ["reply_to", "result"] } },
-    { "if": { "properties": { "kind": { "const": "close" } } }, "then": { "required": ["reply_to", "close"] } },
-    { "if": { "properties": { "kind": { "const": "read" } } }, "then": { "required": ["read"] } }
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "ask"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "text",
+          "ask"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "answer"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reply_to",
+          "answer"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "task"
+          }
+        },
+        "not": {
+          "required": [
+            "task"
+          ]
+        }
+      },
+      "then": {
+        "required": [
+          "text"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "status"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reply_to",
+          "status"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "result"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reply_to",
+          "result"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "close"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reply_to",
+          "close"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "read"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "read"
+        ]
+      }
+    }
   ],
   "$defs": {
-    "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,23}$" }
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,23}$"
+    },
+    "question": {
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "header": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "options": {
+          "type": "array",
+          "maxItems": 4,
+          "items": {
+            "type": "object",
+            "required": [
+              "label"
+            ],
+            "properties": {
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "desc": {
+                "type": "string",
+                "maxLength": 4096
+              }
+            }
+          }
+        },
+        "multi": {
+          "type": "boolean"
+        },
+        "free": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2000
+        }
+      }
+    }
   }
 }

@@ -1,5 +1,5 @@
 {
-  "contract": "ANet Inbox contract 1.0",
+  "contract": "ANet Inbox contract 1.1",
   "about": "How an Inbox shapes a message for a device kind (contract.Fit with contract.DefaultLimits).",
   "cases": [
     {"name": "card: title folded into text",

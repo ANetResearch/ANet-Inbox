@@ -1,0 +1,189 @@
+{
+  "contract": "ANet Inbox contract 1.1",
+  "about": "How an Inbox shapes a message for each receiver (contract.Shape): downgrades for receivers that did not declare a 1.1 feature, then the device limits. expect holds, per receiver, the message it receives, or null when it receives none. Which receivers a message is offered to at all is decided by the routing policy, not by Shape. Generated: go test ./contract -run TestShapeVectors -update",
+  "texts": {"needs_decision":"Needs a decision on another device: ","needs_answer":"Needs an answer on another device: ","done":"Done: ","failed":"Failed: ","cancelled":"Cancelled: "},
+  "receivers": [
+    {"name":"card","kind":"card","features":["ask"],"limits":{"text":191,"summary":120,"options":3,"option_bytes":18,"detail":0,"voice":262144,"max_risk":1}},
+    {"name":"phone","kind":"phone","contract":"1.1","features":["ask","result","status","read","context","voice","task","question","multi"],"limits":{"text":16000,"summary":16000,"options":8,"option_bytes":64,"detail":4096,"voice":2097152,"max_risk":2}},
+    {"name":"desktop","kind":"desktop","contract":"1.1","features":["ask","result","status","task","question","multi"],"limits":{"text":16000,"summary":16000,"options":8,"option_bytes":64,"detail":4096,"voice":2097152,"max_risk":2}},
+    {"name":"member-1.0","kind":"desktop","features":["ask","result","status"],"limits":{"text":16000,"summary":16000,"options":8,"option_bytes":64,"detail":4096,"voice":2097152,"max_risk":2}}
+  ],
+  "cases": [
+    {"name": "approval, medium risk",
+     "message": {"id":"a-1","kind":"ask","at":1796800200,"text":"Bash: make flash PORT=/dev/ttyUSB0","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux","started":1796800000},"ask":{"type":"approval","risk":1,"category":"exec","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once","task","timed"],"reason":"Writes a device","detail":"cwd=/srv/anet-card","src":"hook:claude"}},
+     "expect": {
+       "card": {"id":"a-1","kind":"ask","at":1796800200,"text":"Bash: make flash PORT=/dev/ttyUSB0","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":1,"category":"exec","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once"]}},
+       "phone": {"id":"a-1","kind":"ask","at":1796800200,"text":"Bash: make flash PORT=/dev/ttyUSB0","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux","started":1796800000},"ask":{"type":"approval","risk":1,"category":"exec","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once","task","timed"],"reason":"Writes a device","detail":"cwd=/srv/anet-card","src":"hook:claude"}},
+       "desktop": {"id":"a-1","kind":"ask","at":1796800200,"text":"Bash: make flash PORT=/dev/ttyUSB0","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux","started":1796800000},"ask":{"type":"approval","risk":1,"category":"exec","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once","task","timed"],"reason":"Writes a device","detail":"cwd=/srv/anet-card","src":"hook:claude"}},
+       "member-1.0": {"id":"a-1","kind":"ask","at":1796800200,"text":"Bash: make flash PORT=/dev/ttyUSB0","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":1,"category":"exec","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once","task","timed"],"reason":"Writes a device","detail":"cwd=/srv/anet-card"}}
+     }},
+    {"name": "approval, high risk",
+     "message": {"id":"a-2","kind":"ask","at":1796800200,"text":"Bash: rm -rf build","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":2,"category":"delete","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once"],"reason":"destructive, outbound or privileged command"}},
+     "expect": {
+       "card": {"id":"a-2","kind":"ask","at":1796800200,"text":"Bash: rm -rf build","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":2,"category":"delete","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once"]}},
+       "phone": {"id":"a-2","kind":"ask","at":1796800200,"text":"Bash: rm -rf build","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":2,"category":"delete","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once"],"reason":"destructive, outbound or privileged command"}},
+       "desktop": {"id":"a-2","kind":"ask","at":1796800200,"text":"Bash: rm -rf build","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":2,"category":"delete","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once"],"reason":"destructive, outbound or privileged command"}},
+       "member-1.0": {"id":"a-2","kind":"ask","at":1796800200,"text":"Bash: rm -rf build","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":2,"category":"delete","expires":1796800500,"options":["Allow once","Deny"],"deny":1,"scopes":["once"],"reason":"destructive, outbound or privileged command"}}
+     }},
+    {"name": "confirmation",
+     "message": {"id":"a-3","kind":"ask","at":1796800200,"text":"Publish 0.6.0 to the update server?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"approval","risk":1,"category":"send","expires":1796800500,"options":["Confirm","Cancel"],"deny":1,"form":"confirm","src":"mcp"}},
+     "expect": {
+       "card": {"id":"a-3","kind":"ask","at":1796800200,"text":"Publish 0.6.0 to the update server?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"approval","risk":1,"category":"send","expires":1796800500,"options":["Confirm","Cancel"],"deny":1,"scopes":["once"]}},
+       "phone": {"id":"a-3","kind":"ask","at":1796800200,"text":"Publish 0.6.0 to the update server?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"approval","risk":1,"category":"send","expires":1796800500,"options":["Confirm","Cancel"],"deny":1,"scopes":["once"],"form":"confirm","src":"mcp"}},
+       "desktop": {"id":"a-3","kind":"ask","at":1796800200,"text":"Publish 0.6.0 to the update server?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"approval","risk":1,"category":"send","expires":1796800500,"options":["Confirm","Cancel"],"deny":1,"scopes":["once"],"form":"confirm","src":"mcp"}},
+       "member-1.0": {"id":"a-3","kind":"ask","at":1796800200,"text":"Publish 0.6.0 to the update server?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"approval","risk":1,"category":"send","expires":1796800500,"options":["Confirm","Cancel"],"deny":1,"scopes":["once"]}}
+     }},
+    {"name": "plan approval",
+     "message": {"id":"a-4","kind":"ask","at":1796800200,"text":"Approve plan: Update the firmware version","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"task":{"title":"Update the firmware version","app":"claude-code","host":"ink-linux"},"ask":{"type":"approval","risk":1,"category":"other","expires":1796800500,"options":["Approve plan","Keep planning"],"deny":1,"detail":"1. Change the version in version.h\n2. Run the host tests\n3. Build the firmware","form":"plan","src":"hook:claude"}},
+     "expect": {
+       "card": {"id":"a-4","kind":"ask","at":1796800200,"text":"Approve plan: Update the firmware version","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":1,"category":"other","expires":1796800500,"options":["Approve plan","Keep planning"],"deny":1,"scopes":["once"]}},
+       "phone": {"id":"a-4","kind":"ask","at":1796800200,"text":"Approve plan: Update the firmware version","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"task":{"title":"Update the firmware version","app":"claude-code","host":"ink-linux"},"ask":{"type":"approval","risk":1,"category":"other","expires":1796800500,"options":["Approve plan","Keep planning"],"deny":1,"scopes":["once"],"detail":"1. Change the version in version.h\n2. Run the host tests\n3. Build the firmware","form":"plan","src":"hook:claude"}},
+       "desktop": {"id":"a-4","kind":"ask","at":1796800200,"text":"Approve plan: Update the firmware version","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"task":{"title":"Update the firmware version","app":"claude-code","host":"ink-linux"},"ask":{"type":"approval","risk":1,"category":"other","expires":1796800500,"options":["Approve plan","Keep planning"],"deny":1,"scopes":["once"],"detail":"1. Change the version in version.h\n2. Run the host tests\n3. Build the firmware","form":"plan","src":"hook:claude"}},
+       "member-1.0": {"id":"a-4","kind":"ask","at":1796800200,"text":"Approve plan: Update the firmware version","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"approval","risk":1,"category":"other","expires":1796800500,"options":["Approve plan","Keep planning"],"deny":1,"scopes":["once"],"detail":"1. Change the version in version.h\n2. Run the host tests\n3. Build the firmware"}}
+     }},
+    {"name": "choice of three",
+     "message": {"id":"a-5","kind":"ask","at":1796800200,"text":"Which channel?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Stable","Beta","Skip"],"deny":2}},
+     "expect": {
+       "card": {"id":"a-5","kind":"ask","at":1796800200,"text":"Which channel?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Stable","Beta","Skip"],"deny":2,"scopes":["once"]}},
+       "phone": {"id":"a-5","kind":"ask","at":1796800200,"text":"Which channel?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Stable","Beta","Skip"],"deny":2,"scopes":["once"]}},
+       "desktop": {"id":"a-5","kind":"ask","at":1796800200,"text":"Which channel?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Stable","Beta","Skip"],"deny":2,"scopes":["once"]}},
+       "member-1.0": {"id":"a-5","kind":"ask","at":1796800200,"text":"Which channel?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Stable","Beta","Skip"],"deny":2,"scopes":["once"]}}
+     }},
+    {"name": "choice of five",
+     "message": {"id":"a-6","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","All","Skip"],"deny":4}},
+     "expect": {
+       "card": {"id":"a-6","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Which board?","thread":"mcp:release","agent":"Release bot","pri":2},
+       "phone": {"id":"a-6","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","All","Skip"],"deny":4,"scopes":["once"]}},
+       "desktop": {"id":"a-6","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","All","Skip"],"deny":4,"scopes":["once"]}},
+       "member-1.0": {"id":"a-6","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","All","Skip"],"deny":4,"scopes":["once"]}}
+     }},
+    {"name": "choice with long options",
+     "message": {"id":"a-7","kind":"ask","at":1796800200,"text":"Which branch?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["release/0.6-maintenance","main","Skip"],"deny":2}},
+     "expect": {
+       "card": {"id":"a-7","kind":"ask","at":1796800200,"text":"Which branch?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["release/0.6-mai…","main","Skip"],"deny":2,"scopes":["once"]}},
+       "phone": {"id":"a-7","kind":"ask","at":1796800200,"text":"Which branch?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["release/0.6-maintenance","main","Skip"],"deny":2,"scopes":["once"]}},
+       "desktop": {"id":"a-7","kind":"ask","at":1796800200,"text":"Which branch?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["release/0.6-maintenance","main","Skip"],"deny":2,"scopes":["once"]}},
+       "member-1.0": {"id":"a-7","kind":"ask","at":1796800200,"text":"Which branch?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["release/0.6-maintenance","main","Skip"],"deny":2,"scopes":["once"]}}
+     }},
+    {"name": "multi-select, at least one",
+     "message": {"id":"a-8","kind":"ask","at":1796800200,"text":"What else should change?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Docs","Tests","Skip"],"deny":2,"form":"multi","multi":{"min":1,"max":2}}},
+     "expect": {
+       "card": {"id":"a-8","kind":"ask","at":1796800200,"text":"What else should change?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Docs","Tests","Skip"],"deny":2,"scopes":["once"]}},
+       "phone": {"id":"a-8","kind":"ask","at":1796800200,"text":"What else should change?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Docs","Tests","Skip"],"deny":2,"scopes":["once"],"form":"multi","multi":{"min":1,"max":2}}},
+       "desktop": {"id":"a-8","kind":"ask","at":1796800200,"text":"What else should change?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Docs","Tests","Skip"],"deny":2,"scopes":["once"],"form":"multi","multi":{"min":1,"max":2}}},
+       "member-1.0": {"id":"a-8","kind":"ask","at":1796800200,"text":"What else should change?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["Docs","Tests","Skip"],"deny":2,"scopes":["once"]}}
+     }},
+    {"name": "multi-select, at least two",
+     "message": {"id":"a-9","kind":"ask","at":1796800200,"text":"Pick two boards","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","Skip"],"deny":2,"form":"multi","multi":{"min":2,"max":2}}},
+     "expect": {
+       "card": {"id":"a-9","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Pick two boards","thread":"claude:anet-card","agent":"Claude Code","pri":2},
+       "phone": {"id":"a-9","kind":"ask","at":1796800200,"text":"Pick two boards","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","Skip"],"deny":2,"scopes":["once"],"form":"multi","multi":{"min":2,"max":2}}},
+       "desktop": {"id":"a-9","kind":"ask","at":1796800200,"text":"Pick two boards","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","Skip"],"deny":2,"scopes":["once"],"form":"multi","multi":{"min":2,"max":2}}},
+       "member-1.0": {"id":"a-9","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Pick two boards","thread":"claude:anet-card","agent":"Claude Code","pri":2}
+     }},
+    {"name": "question with suggested answers",
+     "message": {"id":"a-10","kind":"ask","at":1796800200,"text":"Which release channel?","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Stable","Pre-release","Skip"],"deny":2,"form":"question","free":500,"src":"hook:claude"}},
+     "expect": {
+       "card": {"id":"a-10","kind":"ask","at":1796800200,"text":"Which release channel?","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Stable","Pre-release","Skip"],"deny":2,"scopes":["once"]}},
+       "phone": {"id":"a-10","kind":"ask","at":1796800200,"text":"Which release channel?","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Stable","Pre-release","Skip"],"deny":2,"scopes":["once"],"form":"question","free":500,"src":"hook:claude"}},
+       "desktop": {"id":"a-10","kind":"ask","at":1796800200,"text":"Which release channel?","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Stable","Pre-release","Skip"],"deny":2,"scopes":["once"],"form":"question","free":500,"src":"hook:claude"}},
+       "member-1.0": {"id":"a-10","kind":"ask","at":1796800200,"text":"Which release channel?","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Stable","Pre-release","Skip"],"deny":2,"scopes":["once"]}}
+     }},
+    {"name": "question in free text only",
+     "message": {"id":"a-11","kind":"ask","at":1796800200,"text":"What should the release be called?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Skip"],"deny":0,"form":"question","free":200}},
+     "expect": {
+       "card": {"id":"a-11","kind":"notice","at":1796800200,"text":"Needs an answer on another device: What should the release be called?","thread":"claude:anet-card","agent":"Claude Code","pri":2},
+       "phone": {"id":"a-11","kind":"ask","at":1796800200,"text":"What should the release be called?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Skip"],"deny":0,"scopes":["once"],"form":"question","free":200}},
+       "desktop": {"id":"a-11","kind":"ask","at":1796800200,"text":"What should the release be called?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Skip"],"deny":0,"scopes":["once"],"form":"question","free":200}},
+       "member-1.0": {"id":"a-11","kind":"notice","at":1796800200,"text":"Needs an answer on another device: What should the release be called?","thread":"claude:anet-card","agent":"Claude Code","pri":2}
+     }},
+    {"name": "several questions",
+     "message": {"id":"a-12","kind":"ask","at":1796800200,"text":"Two questions about the release","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Answer","Skip"],"deny":1,"form":"questions","questions":[{"text":"Which channel?","header":"Channel","options":[{"label":"Stable","desc":"The default for every card"},{"label":"Pre-release"}]},{"text":"Release notes?","header":"Notes","free":300}]}},
+     "expect": {
+       "card": {"id":"a-12","kind":"notice","at":1796800200,"text":"Needs an answer on another device: Two questions about the release","thread":"claude:anet-card","agent":"Claude Code","pri":2},
+       "phone": {"id":"a-12","kind":"ask","at":1796800200,"text":"Two questions about the release","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Answer","Skip"],"deny":1,"scopes":["once"],"form":"questions","questions":[{"text":"Which channel?","header":"Channel","options":[{"label":"Stable","desc":"The default for every card"},{"label":"Pre-release"}]},{"text":"Release notes?","header":"Notes","free":300}]}},
+       "desktop": {"id":"a-12","kind":"ask","at":1796800200,"text":"Two questions about the release","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796802000,"options":["Answer","Skip"],"deny":1,"scopes":["once"],"form":"questions","questions":[{"text":"Which channel?","header":"Channel","options":[{"label":"Stable","desc":"The default for every card"},{"label":"Pre-release"}]},{"text":"Release notes?","header":"Notes","free":300}]}},
+       "member-1.0": {"id":"a-12","kind":"notice","at":1796800200,"text":"Needs an answer on another device: Two questions about the release","thread":"claude:anet-card","agent":"Claude Code","pri":2}
+     }},
+    {"name": "elicitation of a value",
+     "message": {"id":"a-13","kind":"ask","at":1796800200,"text":"Server: which region?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["eu","us","Skip"],"deny":2,"form":"elicitation","src":"hook:claude"}},
+     "expect": {
+       "card": {"id":"a-13","kind":"ask","at":1796800200,"text":"Server: which region?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["eu","us","Skip"],"deny":2,"scopes":["once"]}},
+       "phone": {"id":"a-13","kind":"ask","at":1796800200,"text":"Server: which region?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["eu","us","Skip"],"deny":2,"scopes":["once"],"form":"elicitation","src":"hook:claude"}},
+       "desktop": {"id":"a-13","kind":"ask","at":1796800200,"text":"Server: which region?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["eu","us","Skip"],"deny":2,"scopes":["once"],"form":"elicitation","src":"hook:claude"}},
+       "member-1.0": {"id":"a-13","kind":"ask","at":1796800200,"text":"Server: which region?","thread":"claude:anet-card","agent":"Claude Code","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["eu","us","Skip"],"deny":2,"scopes":["once"]}}
+     }},
+    {"name": "context request",
+     "message": {"id":"a-14","kind":"ask","at":1796800200,"text":"Share today's calendar?","thread":"agent","agent":"Agent","pri":2,"ask":{"type":"context","risk":1,"category":"calendar","expires":1796800500,"options":["Share","Deny"],"deny":1}},
+     "expect": {
+       "card": {"id":"a-14","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Share today's calendar?","thread":"agent","agent":"Agent","pri":2},
+       "phone": {"id":"a-14","kind":"ask","at":1796800200,"text":"Share today's calendar?","thread":"agent","agent":"Agent","pri":2,"ask":{"type":"context","risk":1,"category":"calendar","expires":1796800500,"options":["Share","Deny"],"deny":1,"scopes":["once"]}},
+       "desktop": {"id":"a-14","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Share today's calendar?","thread":"agent","agent":"Agent","pri":2},
+       "member-1.0": {"id":"a-14","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Share today's calendar?","thread":"agent","agent":"Agent","pri":2}
+     }},
+    {"name": "request in quiet hours that a card cannot hold",
+     "message": {"id":"a-15","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","Skip"],"deny":3,"quiet":true}},
+     "expect": {
+       "card": {"id":"a-15","kind":"notice","at":1796800200,"text":"Needs a decision on another device: Which board?","thread":"mcp:release","agent":"Release bot","pri":0},
+       "phone": {"id":"a-15","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","Skip"],"deny":3,"scopes":["once"],"quiet":true}},
+       "desktop": {"id":"a-15","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","Skip"],"deny":3,"scopes":["once"],"quiet":true}},
+       "member-1.0": {"id":"a-15","kind":"ask","at":1796800200,"text":"Which board?","thread":"mcp:release","agent":"Release bot","pri":2,"ask":{"type":"choice","risk":0,"expires":1796800500,"options":["B008","AA74","8FB4","Skip"],"deny":3,"scopes":["once"],"quiet":true}}
+     }},
+    {"name": "status: started",
+     "message": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","from":"Card B008","host":"ink-linux","started":1796800000},"status":{"state":"running","ev":"started"}},
+     "expect": {
+       "card": null,
+       "phone": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","from":"Card B008","host":"ink-linux","started":1796800000},"status":{"state":"running","ev":"started"}},
+       "desktop": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","from":"Card B008","host":"ink-linux","started":1796800000},"status":{"state":"running","ev":"started"}},
+       "member-1.0": {"id":"m-1","kind":"status","at":1796800010,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","status":{"state":"running","ev":"started"}}
+     }},
+    {"name": "status: milestone",
+     "message": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client before the release build","n":3,"of":5,"ev":"milestone","pct":60}},
+     "expect": {
+       "card": null,
+       "phone": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5,"ev":"milestone","pct":60}},
+       "desktop": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5,"ev":"milestone","pct":60}},
+       "member-1.0": {"id":"m-2","kind":"status","at":1796800130,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","status":{"state":"running","step":"Run the host tests of the firmware, the local core and the phone client befor…","n":3,"of":5,"ev":"milestone","pct":60}}
+     }},
+    {"name": "result: done",
+     "message": {"id":"r-1","kind":"result","at":1796800900,"text":"Version **0.6.0** is set in `version.h`.\n\n- 21 host tests passed\n- The firmware builds without warnings\n- The release notes list the card budget, quiet hours and the new request forms","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"result":{"state":"done"}},
+     "expect": {
+       "card": {"id":"r-1","kind":"notice","at":1796800900,"text":"Done: Version 0.6.0 is set in version.h. · 21 host tests passed · The firmware builds without warnings · The release notes list the card budget, quiet hours and the new request forms","thread":"claude:anet-card","agent":"Claude Code"},
+       "phone": {"id":"r-1","kind":"result","at":1796800900,"text":"Version **0.6.0** is set in `version.h`.\n\n- 21 host tests passed\n- The firmware builds without warnings\n- The release notes list the card budget, quiet hours and the new request forms","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"result":{"state":"done"}},
+       "desktop": {"id":"r-1","kind":"result","at":1796800900,"text":"Version **0.6.0** is set in `version.h`.\n\n- 21 host tests passed\n- The firmware builds without warnings\n- The release notes list the card budget, quiet hours and the new request forms","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version and run the tests","app":"claude-code","host":"ink-linux"},"result":{"state":"done"}},
+       "member-1.0": {"id":"r-1","kind":"result","at":1796800900,"text":"Version **0.6.0** is set in `version.h`.\n\n- 21 host tests passed\n- The firmware builds without warnings\n- The release notes list the card budget, quiet hours and the new request forms","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","result":{"state":"done"}}
+     }},
+    {"name": "result: cancelled, without text",
+     "message": {"id":"r-2","kind":"result","at":1796800900,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":0,"task":{"title":"Update the firmware version","app":"claude-code"},"result":{"state":"cancelled"}},
+     "expect": {
+       "card": {"id":"r-2","kind":"notice","at":1796800900,"text":"Cancelled: Update the firmware version","thread":"claude:anet-card","agent":"Claude Code","pri":0},
+       "phone": {"id":"r-2","kind":"result","at":1796800900,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":0,"task":{"title":"Update the firmware version","app":"claude-code"},"result":{"state":"cancelled"}},
+       "desktop": {"id":"r-2","kind":"result","at":1796800900,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":0,"task":{"title":"Update the firmware version","app":"claude-code"},"result":{"state":"cancelled"}},
+       "member-1.0": {"id":"r-2","kind":"result","at":1796800900,"reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","pri":0,"result":{"state":"cancelled"}}
+     }},
+    {"name": "agent text about a task",
+     "message": {"id":"m-3","kind":"text","at":1796800300,"text":"The **host tests** pass; the build is next.","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version","app":"claude-code"}},
+     "expect": {
+       "card": {"id":"m-3","kind":"text","at":1796800300,"text":"The host tests pass; the build is next.","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code"},
+       "phone": {"id":"m-3","kind":"text","at":1796800300,"text":"The **host tests** pass; the build is next.","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version","app":"claude-code"}},
+       "desktop": {"id":"m-3","kind":"text","at":1796800300,"text":"The **host tests** pass; the build is next.","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code","task":{"title":"Update the firmware version","app":"claude-code"}},
+       "member-1.0": {"id":"m-3","kind":"text","at":1796800300,"text":"The **host tests** pass; the build is next.","reply_to":"t-9x4cpd2m7q1rjv0z","thread":"claude:anet-card","agent":"Claude Code"}
+     }},
+    {"name": "notice with a title",
+     "message": {"id":"n-1","kind":"notice","at":1796800000,"text":"Firmware 0.6.0 built; 21 tests passed.","thread":"claude:anet-card","agent":"Claude Code","pri":1,"title":"Build finished"},
+     "expect": {
+       "card": {"id":"n-1","kind":"notice","at":1796800000,"text":"Build finished: Firmware 0.6.0 built; 21 tests passed.","thread":"claude:anet-card","agent":"Claude Code","pri":1},
+       "phone": {"id":"n-1","kind":"notice","at":1796800000,"text":"Firmware 0.6.0 built; 21 tests passed.","thread":"claude:anet-card","agent":"Claude Code","pri":1,"title":"Build finished"},
+       "desktop": {"id":"n-1","kind":"notice","at":1796800000,"text":"Firmware 0.6.0 built; 21 tests passed.","thread":"claude:anet-card","agent":"Claude Code","pri":1,"title":"Build finished"},
+       "member-1.0": {"id":"n-1","kind":"notice","at":1796800000,"text":"Firmware 0.6.0 built; 21 tests passed.","thread":"claude:anet-card","agent":"Claude Code","pri":1,"title":"Build finished"}
+     }},
+    {"name": "close",
+     "message": {"id":"c-1","kind":"close","at":1796800270,"reply_to":"a-1","thread":"claude:anet-card","close":{"reason":"answered","by":"Card B008","choice":0}},
+     "expect": {
+       "card": {"id":"c-1","kind":"close","at":1796800270,"reply_to":"a-1","thread":"claude:anet-card","close":{"reason":"answered","by":"Card B008","choice":0}},
+       "phone": {"id":"c-1","kind":"close","at":1796800270,"reply_to":"a-1","thread":"claude:anet-card","close":{"reason":"answered","by":"Card B008","choice":0}},
+       "desktop": {"id":"c-1","kind":"close","at":1796800270,"reply_to":"a-1","thread":"claude:anet-card","close":{"reason":"answered","by":"Card B008","choice":0}},
+       "member-1.0": {"id":"c-1","kind":"close","at":1796800270,"reply_to":"a-1","thread":"claude:anet-card","close":{"reason":"answered","by":"Card B008","choice":0}}
+     }}
+  ]
+}

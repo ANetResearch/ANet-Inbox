@@ -284,3 +284,22 @@ func TestCloseAfterExpiryIsWithdrawn(t *testing.T) {
 		t.Fatalf("close after expiry: %+v, want one failed delivery", ds)
 	}
 }
+
+// A 1.1 answer may carry text instead of a choice; for an approval it is
+// refused, and never taken as option 0.
+func TestAnswerWithoutChoice(t *testing.T) {
+	c := newCore(t)
+	addCard(t, c)
+	a, err := c.CreateAsk(AskRequest{Text: "Edit a.go", Risk: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := c.Receive(cardAID, contract.Message{ID: "x-1", Kind: contract.KindAnswer, At: 3, ReplyTo: a.Msg.ID,
+		Answer: &contract.Answer{Text: "yes"}}, nil)
+	if err != nil || *ack.Accepted || ack.Reason != contract.ReasonBadChoice {
+		t.Fatalf("ack %+v %v, want bad_choice", ack, err)
+	}
+	if got, _, _ := c.st.Ask(a.Msg.ID); got.State != "waiting" {
+		t.Fatalf("state %s, want waiting", got.State)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -103,5 +104,108 @@ func TestPair(t *testing.T) {
 	}
 	if id := NewID("a-"); len(id) != 18 || !ValidToken(id, MaxIDLen) {
 		t.Fatalf("id %q", id)
+	}
+}
+
+func TestCheckAsk(t *testing.T) {
+	base := func() Ask {
+		return Ask{Type: AskChoice, Risk: 0, Expires: 1796800500, Options: []string{"A", "B", "Skip"}, Deny: 2}
+	}
+	q2 := []Question{{Text: "One?", Options: []QOption{{Label: "x"}, {Label: "y"}}}, {Text: "Two?", Free: 100}}
+	for _, c := range []struct {
+		name string
+		edit func(*Ask)
+		ok   bool
+	}{
+		{"plain choice", func(a *Ask) {}, true},
+		{"unknown form", func(a *Ask) { a.Form = "poll" }, false},
+		{"confirm needs an approval", func(a *Ask) { a.Form = FormConfirm }, false},
+		{"plan as approval", func(a *Ask) {
+			a.Type, a.Form, a.Options, a.Deny = AskApproval, FormPlan, []string{"Approve plan", "Keep planning"}, 1
+		}, true},
+		{"question needs a choice", func(a *Ask) { a.Type, a.Form, a.Deny = AskApproval, FormQuestion, 1 }, false},
+		{"question with free text", func(a *Ask) { a.Form, a.Free = FormQuestion, 500 }, true},
+		{"free text above the limit", func(a *Ask) { a.Form, a.Free = FormQuestion, MaxFree+1 }, false},
+		{"free text on a plain choice", func(a *Ask) { a.Free = 10 }, false},
+		{"free text only", func(a *Ask) { a.Form, a.Free, a.Options, a.Deny = FormQuestion, 10, []string{"Skip"}, 0 }, true},
+		{"multi without a range", func(a *Ask) { a.Form = FormMulti }, false},
+		{"multi within the options", func(a *Ask) { a.Form, a.Multi = FormMulti, &Range{Min: 1, Max: 2} }, true},
+		{"multi above the options", func(a *Ask) { a.Form, a.Multi = FormMulti, &Range{Min: 1, Max: 3} }, false},
+		{"multi min above max", func(a *Ask) { a.Form, a.Multi = FormMulti, &Range{Min: 2, Max: 1} }, false},
+		{"multi on a question", func(a *Ask) { a.Form, a.Multi = FormQuestion, &Range{Min: 1, Max: 1} }, false},
+		{"several questions", func(a *Ask) {
+			a.Form, a.Questions, a.Options, a.Deny = FormQuestions, q2, []string{"Answer", "Skip"}, 1
+		}, true},
+		{"five questions", func(a *Ask) {
+			a.Form, a.Options, a.Deny = FormQuestions, []string{"Answer", "Skip"}, 1
+			a.Questions = []Question{q2[0], q2[1], q2[0], q2[1], q2[0]}
+		}, false},
+		{"questions without the form", func(a *Ask) { a.Questions = q2 }, false},
+		{"a question with one option and no free text", func(a *Ask) {
+			a.Form, a.Options, a.Deny = FormQuestions, []string{"Answer", "Skip"}, 1
+			a.Questions = []Question{{Text: "One?", Options: []QOption{{Label: "x"}}}}
+		}, false},
+		{"a header that is too long", func(a *Ask) {
+			a.Form, a.Options, a.Deny = FormQuestions, []string{"Answer", "Skip"}, 1
+			a.Questions = []Question{{Text: "One?", Header: "Thirteen chars", Free: 10}}
+		}, false},
+		{"labels twice", func(a *Ask) {
+			a.Form, a.Options, a.Deny = FormQuestions, []string{"Answer", "Skip"}, 1
+			a.Questions = []Question{{Text: "One?", Options: []QOption{{Label: "x"}, {Label: "x"}}}}
+		}, false},
+		{"default names an option", func(a *Ask) { d := 1; a.Default = &d }, true},
+		{"default beyond the options", func(a *Ask) { d := 3; a.Default = &d }, false},
+	} {
+		a := base()
+		c.edit(&a)
+		err := CheckAsk(&a)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
+}
+
+func TestVersionsAndSurfaces(t *testing.T) {
+	for _, c := range []struct {
+		v, want string
+		ok      bool
+	}{{"", "1.0", true}, {"", "1.1", false}, {"1.1", "1.1", true}, {"1.10", "1.2", true}, {"2.0", "1.1", true}, {"1.0", "1.1", false}} {
+		if AtLeast(c.v, c.want) != c.ok {
+			t.Errorf("AtLeast(%q, %q) != %v", c.v, c.want, c.ok)
+		}
+	}
+	for _, v := range []string{"", ViaApp, ViaCard, ViaPanel} {
+		if RemoteSurface(v) {
+			t.Errorf("%q counted as remote", v)
+		}
+	}
+	for _, v := range []string{ViaNotification, ViaWidget, ViaWatch, ViaLiveActivity, ViaRemoteControl, "car"} {
+		if !RemoteSurface(v) {
+			t.Errorf("%q not counted as remote", v)
+		}
+	}
+	for _, f := range InboxFeatures {
+		if !slices.Contains(DeviceFeatures, f) {
+			t.Errorf("Inbox feature %s is not a device feature", f)
+		}
+	}
+}
+
+func TestAnswerable(t *testing.T) {
+	card := Receiver{Kind: DeviceCard, Features: []string{FeatAsk}, Limits: DefaultLimits(DeviceCard)}
+	reg := Receiver{Kind: DeviceRegistrar, Features: []string{FeatAsk}, Limits: DefaultLimits(DeviceRegistrar)}
+	m := Message{ID: "a-1", Kind: KindAsk, At: 1, Text: "x", Ask: &Ask{Type: AskApproval, Expires: 2, Options: []string{"Allow once", "Deny"}, Deny: 1}}
+	if !Answerable(m, card) || Answerable(m, reg) {
+		t.Fatal("a card answers an approval; a registrar never")
+	}
+	if _, ok := Shape(m, reg, TextsFor("en")); ok {
+		t.Fatal("a registrar receives nothing")
+	}
+	m.Ask.Form, m.Ask.Type, m.Ask.Options, m.Ask.Deny, m.Ask.Free = FormQuestion, AskChoice, []string{"Skip"}, 0, 10
+	if Answerable(m, card) {
+		t.Fatal("a card cannot answer a question in free text")
+	}
+	if got, _ := Shape(m, card, TextsFor("zh")); got.Kind != KindNotice || !strings.HasPrefix(got.Text, "需要在其他设备上回答") {
+		t.Fatalf("notice %+v", got)
 	}
 }

@@ -168,7 +168,7 @@ func (c *Core) AddDevice(d contract.PairDevice, via string) (store.Device, error
 	}
 	var feats []string
 	for _, f := range d.Features {
-		if slices.Contains(contract.InboxFeatures, f) || f == contract.FeatContext {
+		if slices.Contains(contract.DeviceFeatures, f) && !slices.Contains(feats, f) {
 			feats = append(feats, f)
 		}
 	}
@@ -571,6 +571,10 @@ func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 		ack.Reason = contract.ReasonExpired
 		return ack
 	}
+	if m.Answer.Choice == nil {
+		ack.Reason = contract.ReasonBadChoice
+		return ack
+	}
 	choice := *m.Answer.Choice
 	if choice < 0 || choice >= len(ask.Options) {
 		ack.Reason = contract.ReasonBadChoice
@@ -959,7 +963,7 @@ func (c *Core) Pair(caller string, args contract.PairArgs) (contract.PairReply, 
 	c.st.ClosePair()
 	c.unpublishPair()
 	c.logf("paired: %s", strings.Join(added, ", "))
-	return contract.PairReply{OK: true, Inbox: contract.PairInbox{AID: c.self, Name: c.cfg.Name, Features: contract.InboxFeatures}}, nil
+	return contract.PairReply{OK: true, Inbox: contract.PairInbox{AID: c.self, Name: c.cfg.Name, Features: contract.InboxFeatures, Contract: contract.Version}}, nil
 }
 
 // ------------------------------------------------------------- delivery
