@@ -3,6 +3,7 @@ package localapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -93,8 +94,31 @@ func TestAgentAndOwnerRoutes(t *testing.T) {
 	if code, out := do(t, srv, "POST", "/v1/turns", `{"event":"start","app":"claude-code","source":"hook:claude","source_ref":"sess","title":"Explain"}`); code != 200 || out["provisional"] != true {
 		t.Fatalf("turn %d %v", code, out)
 	}
-	if code, out := do(t, srv, "POST", "/v1/turns", `{"event":"stop","source":"hook:claude","source_ref":"sess"}`); code != 200 || out["state"] != "done" {
+	if code, out := do(t, srv, "GET", "/v1/agent/tasks/open?thread=agent", ""); code != 200 || out["task"].(map[string]any)["provisional"] != true {
+		t.Fatalf("open task %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/turns", `{"event":"deliver","source":"hook:claude","source_ref":"sess"}`); code != 200 || len(out["inbound"].([]any)) != 0 {
+		t.Fatalf("deliver %d %v", code, out)
+	}
+	// A milestone of the agent's plan shows the turn.
+	if code, out := do(t, srv, "POST", "/v1/turns", `{"event":"plan","source":"hook:claude","source_ref":"sess","plan":{"items":[{"id":"1","subject":"Read","status":"in_progress"}]}}`); code != 200 || out["provisional"] != false {
+		t.Fatalf("plan %d %v", code, out)
+	}
+	code, out = do(t, srv, "POST", "/v1/turns", `{"event":"stop","source":"hook:claude","source_ref":"sess"}`)
+	if code != 200 || out["state"] != "done" {
 		t.Fatalf("turn stop %d %v", code, out)
+	}
+	turnID := out["task"].(string)
+	// A text to the ended turn waits for the session; the owner starts it
+	// as a task instead.
+	if code, out := do(t, srv, "POST", "/v1/tasks/"+turnID+"/message", `{"text":"Explain the caller too"}`); code != 200 || out["task"] != "input" {
+		t.Fatalf("held %d %v", code, out)
+	}
+	if code, out := do(t, srv, "GET", "/v1/tasks?state=ended", ""); code != 200 || !strings.Contains(fmt.Sprint(out), "held:1") {
+		t.Fatalf("held count %v", out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/tasks/"+turnID+"/followup", ""); code != 200 || out["id"] == "" {
+		t.Fatalf("followup %d %v", code, out)
 	}
 	// Presence and a request routed only while the owner is away.
 	do(t, srv, "POST", "/v1/routing", `{"agents":[{"thread":"claude:*","approvals":"away"},{"thread":"*"}]}`)

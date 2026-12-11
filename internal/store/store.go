@@ -795,6 +795,42 @@ func (s *Store) TakeInputs(taskID string) ([]Input, error) {
 	return ins, tx.Commit()
 }
 
+// TakeSessionInputs returns the messages not yet taken for every task of
+// one agent session (a source and its hashed reference), oldest first, and
+// marks them taken: those of the open turn and those held after earlier
+// turns ended.
+func (s *Store) TakeSessionInputs(source, ref string) ([]Input, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	const of = `task_id IN (SELECT id FROM task WHERE source=? AND source_ref=? AND source_ref<>'') AND taken=0`
+	rows, err := tx.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE `+of+` ORDER BY at, rowid`, source, ref)
+	if err != nil {
+		return nil, err
+	}
+	ins, err := scanInputs(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(ins) == 0 {
+		return nil, nil
+	}
+	if _, err := tx.Exec(`UPDATE task_input SET taken=1 WHERE `+of, source, ref); err != nil {
+		return nil, err
+	}
+	return ins, tx.Commit()
+}
+
+// UntakenInputs counts the messages for a task that its agent has not
+// taken.
+func (s *Store) UntakenInputs(taskID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM task_input WHERE task_id=? AND taken=0`, taskID).Scan(&n)
+	return n, err
+}
+
 // Inputs returns every message for a task, oldest first.
 func (s *Store) Inputs(taskID string) ([]Input, error) {
 	rows, err := s.db.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE task_id=? ORDER BY at, rowid`, taskID)
@@ -1263,6 +1299,15 @@ func (s *Store) Prune(r Retention) (Pruned, error) {
 		if err := exec(&p.Tasks, `DELETE FROM task WHERE `+ended, r.ContentBefore); err != nil {
 			return p, err
 		}
+		// The plans of tasks that are gone, and the marks of agent sessions
+		// that ended before the retention.
+		var kv int64
+		if err := exec(&kv, `DELETE FROM kv WHERE k LIKE 'plan:%' AND substr(k, 6) NOT IN (SELECT id FROM task)`); err != nil {
+			return p, err
+		}
+		if err := exec(&kv, `DELETE FROM kv WHERE k LIKE 'session-ended:%' AND CAST(v AS INTEGER) < ?`, r.ContentBefore); err != nil {
+			return p, err
+		}
 	}
 	if r.AuditBefore > 0 {
 		if err := exec(&p.Audit, `DELETE FROM audit WHERE at < ?`, r.AuditBefore); err != nil {
@@ -1346,6 +1391,9 @@ func (s *Store) Get(k string) string {
 func (s *Store) Set(k, v string) {
 	s.db.Exec(`INSERT INTO kv (k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 }
+
+// Delete removes a key.
+func (s *Store) Delete(k string) { s.db.Exec(`DELETE FROM kv WHERE k=?`, k) }
 
 func b2i(b bool) int {
 	if b {

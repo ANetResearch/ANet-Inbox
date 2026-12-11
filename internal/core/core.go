@@ -359,6 +359,12 @@ type AskRequest struct {
 	Headless bool     `json:"headless,omitempty"`
 	App      string   `json:"app,omitempty"`     // the agent's application; default from the task or the source
 	Present  bool     `json:"present,omitempty"` // the caller saw the owner at this computer
+	// SourceRef names the agent session (a hook's session id): the request
+	// belongs to the session's open turn when TaskID is empty.
+	SourceRef string `json:"source_ref,omitempty"`
+	// IdleS is the time since the last input at the session's terminal, in
+	// seconds, when the caller knows it (presence, see ownerAway).
+	IdleS *int `json:"idle_s,omitempty"`
 
 	// Contract 1.1 forms.
 	Form      string              `json:"form,omitempty"` // confirm, plan, question, multi, questions, elicitation
@@ -388,6 +394,15 @@ func appOf(source string) string {
 // group can answer it, and with owner_present when the policy sends such
 // requests only while the owner is away.
 func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
+	if r.TaskID == "" && r.SourceRef != "" {
+		src := r.Source
+		if src == "" {
+			src = "local"
+		}
+		if t, ok, _ := c.st.AgentTask(src, hashRef(src, r.SourceRef)); ok {
+			r.TaskID = t.ID
+		}
+	}
 	c.shapeForm(&r)
 	masked := c.redactAsk(&r)
 	if r.Type == "" {
@@ -450,7 +465,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	case routing.Never:
 		return store.Ask{}, fail("no_surface", "the routing policy sends no requests of this agent to devices")
 	case routing.Away:
-		if !r.Headless && (r.Present || c.Present()) {
+		if !c.ownerAway(r.Headless, r.Present, r.IdleS) {
 			return store.Ask{}, fail("owner_present", "the owner is at this computer; the routing policy sends this request to devices only when the owner is away")
 		}
 	}
@@ -790,7 +805,11 @@ func (c *Core) taskOf(ref string) (store.Task, bool) {
 // tasks; a follow-up task when the task has ended (the switch followups),
 // or a refusal.
 func (c *Core) toTask(t store.Task, d store.Device, m contract.Message, files []IncomingFile) (string, string) {
-	if t.Ended() {
+	if t.Ended() && c.heldForSession(t) {
+		// The turn of an interactive session has ended: the text waits for
+		// the session's next turn, or for the owner to start it as a task.
+		c.st.Audit(t.ID, "input_held", map[string]any{"msg": m.ID})
+	} else if t.Ended() {
 		if !c.Policy().Followups {
 			return "refused", contract.ReasonTaskEnded
 		}
@@ -964,6 +983,7 @@ func (c *Core) Finish(id, state, text, agent string) error {
 	}
 	c.st.RevokeTaskGrants(id)
 	c.st.CancelKey("progress:" + id)
+	c.st.Delete(planKey(id))
 	c.signalMessages() // an agent waiting for the task's input learns that it ended
 	if t.Provisional {
 		return nil

@@ -371,17 +371,39 @@ func agentRoutes(mux *http.ServeMux, c *core.Core) {
 		reply(w, in)
 	})
 
+	// A hook's report of an interactive session; inbound is the owner's
+	// messages taken for the session (events deliver, and start or stop
+	// with deliver).
 	mux.HandleFunc("POST /v1/turns", func(w http.ResponseWriter, r *http.Request) {
 		var tr core.Turn
 		if !decode(w, r, &tr) {
 			return
 		}
-		t, err := c.TurnEvent(tr)
+		res, err := c.Turn(tr)
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		reply(w, map[string]any{"task": t.ID, "state": t.State, "provisional": t.Provisional})
+		in := res.Inbound
+		if in == nil {
+			in = []store.Input{}
+		}
+		t := res.Task
+		reply(w, map[string]any{"task": t.ID, "state": t.State, "provisional": t.Provisional, "inbound": in})
+	})
+
+	// The task an agent of a thread works on (MCP tools attach to it).
+	mux.HandleFunc("GET /v1/agent/tasks/open", func(w http.ResponseWriter, r *http.Request) {
+		t, ok, err := c.OpenAgentTask(r.URL.Query().Get("thread"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if !ok {
+			reply(w, map[string]any{"task": nil})
+			return
+		}
+		reply(w, map[string]any{"task": map[string]any{"id": t.ID, "thread": t.Thread, "title": t.Title, "provisional": t.Provisional}})
 	})
 
 	mux.HandleFunc("POST /v1/presence", func(w http.ResponseWriter, r *http.Request) {
@@ -434,6 +456,16 @@ func ownerRoutes(mux *http.ServeMux, c *core.Core) {
 			return
 		}
 		reply(w, map[string]any{"id": id, "task": state})
+	})
+
+	// Start the owner's messages held for an ended turn as a new task.
+	mux.HandleFunc("POST /v1/tasks/{id}/followup", func(w http.ResponseWriter, r *http.Request) {
+		id, err := c.StartHeld(r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id})
 	})
 
 	mux.HandleFunc("POST /v1/tasks/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
@@ -513,13 +545,14 @@ type AskResult struct {
 	Via     string     `json:"via,omitempty"`
 	Grant   string     `json:"grant,omitempty"` // the grant that allowed it without asking
 	Until   int64      `json:"until,omitempty"`
+	Form    string     `json:"form,omitempty"` // the request's form (1.1)
 }
 
 func AskView(a store.Ask) AskResult {
 	r := AskResult{ID: a.Msg.ID, State: a.State, Choice: a.Choice, Scope: a.Scope, By: a.ByName, Text: a.AnswerText,
 		Choices: a.Choices, Values: core.AnswerValues(a), Via: a.Via, Grant: a.Grant, Until: a.Until}
 	if a.Msg.Ask != nil {
-		r.Expires = a.Msg.Ask.Expires
+		r.Expires, r.Form = a.Msg.Ask.Expires, a.Msg.Ask.Form
 		if a.Choice != nil && *a.Choice < len(a.Msg.Ask.Options) {
 			r.Option = a.Msg.Ask.Options[*a.Choice]
 		}

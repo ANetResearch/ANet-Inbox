@@ -134,6 +134,7 @@ type Policy struct {
 	Followups     bool                `json:"followups"`       // a message to an ended task starts a follow-up task
 	VisibleAfter  int                 `json:"visible_after_s"` // a provisional task is shown after this long
 	LongTask      int                 `json:"long_task_s"`     // a finished task that ran this long alerts a card
+	AwayAfter     int                 `json:"away_after_s"`    // the owner counts as away from a terminal without input for this long; 0: the terminal does not count
 }
 
 func on() *bool  { b := true; return &b }
@@ -163,6 +164,7 @@ func Default() Policy {
 		Followups:     true,
 		VisibleAfter:  120,
 		LongTask:      120,
+		AwayAfter:     120,
 	}
 }
 
@@ -308,8 +310,8 @@ func (p Policy) Check() error {
 	if r := p.Retention; r.ContentDays < 0 || r.AuditDays < 0 || r.ContentDays > 3650 || r.AuditDays > 3650 {
 		return fmt.Errorf("retention: 0–3650 days")
 	}
-	if p.VisibleAfter < 0 || p.VisibleAfter > 86400 || p.LongTask < 0 || p.LongTask > 86400 {
-		return fmt.Errorf("visible_after_s and long_task_s: 0–86400")
+	if p.VisibleAfter < 0 || p.VisibleAfter > 86400 || p.LongTask < 0 || p.LongTask > 86400 || p.AwayAfter < 0 || p.AwayAfter > 86400 {
+		return fmt.Errorf("visible_after_s, long_task_s and away_after_s: 0–86400")
 	}
 	return nil
 }

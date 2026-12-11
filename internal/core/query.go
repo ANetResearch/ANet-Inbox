@@ -231,6 +231,10 @@ type TaskInfo struct {
 	Progress *contract.Status `json:"progress,omitempty"`
 	Result   string           `json:"result,omitempty"`
 	Waiting  []string         `json:"waiting,omitempty"` // the open requests of the task
+	// Held counts the owner's messages to an ended turn of an interactive
+	// session that wait for its next turn ("delivered when the session
+	// continues"); StartHeld starts them as a new task instead.
+	Held int `json:"held,omitempty"`
 }
 
 func (c *Core) taskInfo(t store.Task) TaskInfo {
@@ -245,6 +249,9 @@ func (c *Core) taskInfo(t store.Task) TaskInfo {
 				ti.Waiting = append(ti.Waiting, a.Msg.ID)
 			}
 		}
+	}
+	if t.Ended() {
+		ti.Held, _ = c.st.UntakenInputs(t.ID)
 	}
 	return ti
 }

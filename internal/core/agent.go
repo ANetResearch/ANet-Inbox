@@ -30,6 +30,10 @@ type TaskRequest struct {
 	// decision, reports a milestone or says something.
 	Provisional  bool `json:"provisional,omitempty"`
 	VisibleAfter int  `json:"visible_after_s,omitempty"`
+	// Attach: when the thread already has a task its agent works on (the
+	// turn a session's hooks opened), that task is shown and returned
+	// instead of a new one.
+	Attach bool `json:"attach,omitempty"`
 }
 
 var apps = []string{contract.AppClaudeCode, contract.AppANetOne, contract.AppMCP, contract.AppCLI, contract.AppScheduler}
@@ -73,6 +77,11 @@ func (c *Core) StartTask(r TaskRequest) (t store.Task, fresh bool, err error) {
 	if ref != "" {
 		if old, ok, err := c.st.AgentTask(r.Source, ref); err != nil || ok {
 			return old, false, err
+		}
+	}
+	if r.Attach {
+		if open, ok, err := c.OpenAgentTask(r.Thread); err != nil || ok {
+			return c.promote(open), false, err
 		}
 	}
 	title := contract.Clip(firstLine(c.mask(r.Title)), contract.MaxTitleBytes)
@@ -188,13 +197,14 @@ func (c *Core) TaskStatus(id string, st contract.Status) error {
 	if t.Ended() {
 		return nil // a late report of an ended task goes nowhere
 	}
-	c.st.SetTaskProgress(id, st)
 	if t.Provisional {
 		if ev != routing.EvMilestone {
+			c.st.SetTaskProgress(id, st)
 			return nil
 		}
-		t = c.promote(t)
+		t = c.promote(t) // announces the start, then the milestone follows
 	}
+	c.st.SetTaskProgress(id, st)
 	if st.Ev == contract.EvStarted {
 		c.announce(t, "")
 		return nil
@@ -311,6 +321,58 @@ func (c *Core) SendToTask(id, text string) (string, string, error) {
 	return m.ID, state, nil
 }
 
+// StartHeld starts the owner's messages held for an ended turn of an
+// interactive session as a new task of the same thread, which the
+// scheduler or an agent takes like any task from a device. It returns the
+// new task.
+func (c *Core) StartHeld(id string) (string, error) {
+	t, ok, err := c.st.Task(id)
+	if err != nil || !ok {
+		return "", fail("unknown_task", "no task %s", id)
+	}
+	if !t.Ended() {
+		return "", fail("task_open", "the task %s is running; its agent receives the messages", id)
+	}
+	ins, err := c.st.TakeInputs(id)
+	if err != nil {
+		return "", err
+	}
+	if len(ins) == 0 {
+		return "", fail("nothing_held", "no message waits for the task %s", id)
+	}
+	var texts []string
+	for _, in := range ins {
+		if s := strings.TrimSpace(in.Text); s != "" {
+			texts = append(texts, s)
+		}
+	}
+	from, name := ins[0].FromAID, ins[0].FromName
+	if from == "" {
+		from, name = c.self, c.cfg.Name
+	}
+	m := contract.Message{ID: contract.NewID("m-"), Kind: contract.KindText, At: now(), Thread: t.Thread,
+		Text: contract.Clip(strings.Join(texts, "\n\n"), contract.MaxTextRunes)}
+	if err := contract.Validate(&m); err != nil {
+		return "", err
+	}
+	if state := c.newTaskAfter(from, name, m, nil, t.ID); state != "accepted" {
+		return "", fail("refused", "the task could not be stored")
+	}
+	c.st.Audit(m.ID, "held_started", map[string]any{"after": t.ID, "messages": len(ins)})
+	return m.ID, nil
+}
+
+// OpenAgentTask returns the task an agent of a thread works on: the newest
+// claimed task of the thread (a turn of a session in that directory, or a
+// task the agent declared).
+func (c *Core) OpenAgentTask(thread string) (store.Task, bool, error) {
+	t, ok, err := c.st.OpenTask(c.thread(thread))
+	if err != nil || !ok || t.State != "claimed" {
+		return store.Task{}, false, err
+	}
+	return t, true, nil
+}
+
 // Inbound is what reached a task for its agent: the owner's texts not yet
 // taken, and whether the task has ended (cancelled by the owner).
 type Inbound struct {
@@ -348,72 +410,4 @@ func (c *Core) WaitInbound(ctx context.Context, id string, wait time.Duration) (
 			return in, nil
 		}
 	}
-}
-
-// ------------------------------------------------------------- turns
-
-// Turn is a lifecycle event of an interactive agent session, as an agent
-// hook reports it: a turn starts when the owner submits a prompt and stops
-// when the agent finishes answering.
-type Turn struct {
-	Event     string `json:"event"` // start, stop, fail, interrupt, end
-	Source    string `json:"source,omitempty"`
-	SourceRef string `json:"source_ref"` // the session
-	Thread    string `json:"thread,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	App       string `json:"app,omitempty"`
-	Title     string `json:"title,omitempty"` // start: the prompt (its first line is the title)
-	Text      string `json:"text,omitempty"`  // stop, fail: the summary
-	Headless  bool   `json:"headless,omitempty"`
-}
-
-// TurnEvent applies a turn event. A turn is a provisional task: it reaches
-// the devices only when it runs long enough, asks, reports a milestone or
-// speaks, so that short exchanges at the computer stay at the computer.
-func (c *Core) TurnEvent(tr Turn) (store.Task, error) {
-	if tr.SourceRef == "" {
-		return store.Task{}, fail("bad_turn", "source_ref names the session")
-	}
-	if tr.Source == "" {
-		tr.Source = tr.App
-	}
-	if tr.Source == "" {
-		tr.Source = "local"
-	}
-	ref := hashRef(tr.Source, tr.SourceRef)
-	open, ok, err := c.st.AgentTask(tr.Source, ref)
-	if err != nil {
-		return store.Task{}, err
-	}
-	switch tr.Event {
-	case "start":
-		if ok {
-			return open, nil // the turn is still open (a prompt queued during it)
-		}
-		t, _, err := c.StartTask(TaskRequest{Thread: tr.Thread, Agent: tr.Agent, App: tr.App, Source: tr.Source, Title: tr.Title,
-			SourceRef: tr.SourceRef, Headless: tr.Headless, Provisional: true})
-		return t, err
-	case "stop", "fail", "interrupt", "end":
-		if !ok {
-			return store.Task{}, nil
-		}
-		state, text := "done", tr.Text
-		switch tr.Event {
-		case "fail":
-			state = "failed"
-		case "interrupt":
-			state, text = "cancelled", c.t("Interrupted", "已中断")
-		case "end":
-			state, text = "cancelled", c.t("The session ended", "会话已结束")
-		}
-		if text == "" {
-			text = c.t("Done", "完成")
-		}
-		if err := c.Finish(open.ID, state, text, ""); err != nil {
-			return open, err
-		}
-		t, _, _ := c.st.Task(open.ID)
-		return t, nil
-	}
-	return store.Task{}, fail("bad_turn", "event is start, stop, fail, interrupt or end")
 }
