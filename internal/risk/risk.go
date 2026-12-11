@@ -103,6 +103,10 @@ func Classify(tool string, input json.RawMessage) Rating {
 	}
 }
 
+// SecretPath reports whether a file path names credentials or keys, whose
+// change or disclosure is high risk.
+func SecretPath(p string) bool { return secretPath.MatchString(p) }
+
 func categoryOf(s string) string {
 	low := strings.ToLower(s)
 	switch {

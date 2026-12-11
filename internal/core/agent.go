@@ -75,7 +75,7 @@ func (c *Core) StartTask(r TaskRequest) (t store.Task, fresh bool, err error) {
 			return old, false, err
 		}
 	}
-	title := contract.Clip(firstLine(r.Title), contract.MaxTitleBytes)
+	title := contract.Clip(firstLine(c.mask(r.Title)), contract.MaxTitleBytes)
 	if title == "" {
 		title = c.agent(r.Agent)
 	}
@@ -184,7 +184,7 @@ func (c *Core) TaskStatus(id string, st contract.Status) error {
 	if st.Pct != nil && (*st.Pct < 0 || *st.Pct > 100) {
 		return fail("bad_status", "pct is 0–100")
 	}
-	st.Step = contract.Clip(strings.Join(strings.Fields(st.Step), " "), contract.MaxStepBytes)
+	st.Step = contract.Clip(strings.Join(strings.Fields(c.mask(st.Step)), " "), contract.MaxStepBytes)
 	if t.Ended() {
 		return nil // a late report of an ended task goes nowhere
 	}
@@ -222,7 +222,7 @@ func (c *Core) Say(id, text string, pri *int) (string, error) {
 	}
 	t = c.promote(t)
 	m := contract.Message{ID: contract.NewID("m-"), Kind: contract.KindText, At: now(), ReplyTo: t.ID, Thread: t.Thread, Agent: c.agentOf(t),
-		Pri: pri, Text: text, Task: c.taskObject(t)}
+		Pri: pri, Text: c.mask(text), Task: c.taskObject(t)}
 	if err := contract.Validate(&m); err != nil {
 		return "", err
 	}

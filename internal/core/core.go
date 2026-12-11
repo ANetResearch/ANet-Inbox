@@ -281,7 +281,7 @@ func (c *Core) Notify(r NoticeRequest) (string, int, error) {
 	if r.Kind == contract.KindText {
 		kind, prefix = contract.KindText, "m-"
 	}
-	m := contract.Message{ID: contract.NewID(prefix), Kind: kind, At: now(), Text: r.Text, Title: r.Title,
+	m := contract.Message{ID: contract.NewID(prefix), Kind: kind, At: now(), Text: c.mask(r.Text), Title: c.mask(r.Title),
 		Thread: c.thread(r.Thread), Agent: c.agent(r.Agent), Pri: r.Pri}
 	if m.Priority() == contract.PriUrgent && !c.allowUrgent(m.Thread) {
 		p := contract.PriNormal
@@ -386,6 +386,7 @@ func appOf(source string) string {
 // requests only while the owner is away.
 func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	c.shapeForm(&r)
+	masked := c.redactAsk(&r)
 	if r.Type == "" {
 		r.Type = contract.AskApproval
 	}
@@ -463,7 +464,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 		return rec, err
 	}
 	c.waiter(m.ID)
-	c.st.Audit(m.ID, "ask_created", map[string]any{"risk": a.Risk, "category": a.Category, "expires": a.Expires, "source": r.Source, "devices": answerable})
+	c.st.Audit(m.ID, "ask_created", map[string]any{"risk": a.Risk, "category": a.Category, "expires": a.Expires, "source": r.Source, "devices": answerable, "masked": masked})
 	if r.TaskID != "" && task.ID != "" {
 		if !task.Ended() {
 			c.st.SetTaskState(r.TaskID, "claimed", "")
@@ -968,7 +969,7 @@ func (c *Core) Finish(id, state, text, agent string) error {
 		agent = t.Agent
 	}
 	m := contract.Message{ID: contract.NewID("r-"), Kind: contract.KindResult, At: now(), ReplyTo: t.ID, Thread: t.Thread,
-		Agent: c.agent(agent), Text: text, Result: &contract.Result{State: state}, Task: c.taskObject(t)}
+		Agent: c.agent(agent), Text: c.mask(text), Result: &contract.Result{State: state}, Task: c.taskObject(t)}
 	if err := contract.Validate(&m); err != nil {
 		return err
 	}
