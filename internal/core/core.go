@@ -19,6 +19,7 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/contract"
 	"github.com/ANetResearch/ANet-Inbox/internal/node"
 	"github.com/ANetResearch/ANet-Inbox/internal/paths"
+	"github.com/ANetResearch/ANet-Inbox/internal/routing"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
@@ -43,16 +44,40 @@ type Core struct {
 	msgSig   chan struct{}
 	kick     chan struct{}
 	urgent   map[string][]int64 // thread → times of urgent notices
+
+	presentUntil int64 // the owner was reported at this computer until this time
+
+	polMu   sync.RWMutex
+	pol     routing.Policy
+	budgets *routing.Budgets
+	loc     *time.Location // quiet hours are in this time zone
+
+	// Waker, when set, is called for each phone that the routing policy
+	// lets wake for a message (the switch phone_wake). This version does
+	// not deliver wakes; the call is the place for a later one to.
+	Waker func(d store.Device, msgID string)
 }
 
 // New returns an Inbox. Self is the AID of the node it serves.
 func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, self string, logf func(string, ...any)) *Core {
-	return &Core{
+	c := &Core{
 		st: st, node: nc, lay: lay, cfg: cfg, self: self, logf: logf,
 		askWait: map[string]chan struct{}{}, taskSig: make(chan struct{}), msgSig: make(chan struct{}),
 		kick: make(chan struct{}, 1), urgent: map[string][]int64{}, panelSig: make(chan struct{}),
+		budgets: routing.NewBudgets(), loc: time.Local,
 	}
+	pol, err := routing.Parse(st.Routing())
+	if err != nil {
+		logf("routing policy: %v; the defaults apply", err)
+		pol = routing.Default()
+	}
+	c.pol = pol
+	return c
 }
+
+// SetLocation sets the time zone of quiet hours (this computer's by
+// default).
+func (c *Core) SetLocation(loc *time.Location) { c.loc = loc }
 
 func (c *Core) Self() string         { return c.self }
 func (c *Core) Config() paths.Config { return c.cfg }
@@ -234,82 +259,6 @@ func short(aid string) string {
 
 // ------------------------------------------------------------- fan-out
 
-// fanout queues m for every device in the group, shaped for each device.
-// Kinds a device did not declare are sent as notices; asks go as notices to
-// devices that cannot answer them. onlyTo limits the devices (nil for all).
-func (c *Core) fanout(m contract.Message, onlyTo map[string]bool) (int, error) {
-	devs, err := c.st.Devices()
-	if err != nil {
-		return 0, err
-	}
-	// The queue sends in order. Cards and phones fetch from the hub; a
-	// desktop that receives the message may wake them on the local network
-	// at once, so their copies go first and are waiting when they look.
-	slices.SortStableFunc(devs, func(a, b store.Device) int { return fanoutRank(a.Kind) - fanoutRank(b.Kind) })
-	n := 0
-	for _, d := range devs {
-		if (onlyTo != nil && !onlyTo[d.AID]) || d.Kind == contract.DeviceRegistrar {
-			continue
-		}
-		lim := limitsOf(d)
-		out := m
-		ref := ""
-		switch m.Kind {
-		case contract.KindAsk:
-			ref = m.ID
-			if !d.Has(contract.FeatAsk) || !contract.Fits(m.Ask, lim) {
-				out = c.askAsNotice(m)
-			}
-		case contract.KindClose:
-			ref = m.ReplyTo
-			if !d.Has(contract.FeatAsk) {
-				continue
-			}
-		case contract.KindResult:
-			if !d.Has(contract.FeatResult) {
-				out = contract.Message{ID: m.ID, Kind: contract.KindNotice, At: m.At, Thread: m.Thread, Agent: m.Agent, Pri: m.Pri,
-					Text: c.resultLabel(m.Result.State) + m.Text}
-			}
-		case contract.KindStatus:
-			if !d.Has(contract.FeatStatus) {
-				continue
-			}
-		}
-		if d.Kind == contract.DeviceCard && (out.Kind == contract.KindResult || out.Kind == contract.KindNotice) {
-			out.Text = contract.Plain(out.Text)
-		}
-		fitted := contract.Fit(out, lim)
-		if fitted.Kind == contract.KindResult && fitted.Text != out.Text {
-			r := *fitted.Result
-			r.More = true
-			fitted.Result = &r
-		}
-		body, _ := json.Marshal(fitted)
-		if err := c.st.Enqueue(store.Delivery{Device: d.AID, MsgID: m.ID, Kind: out.Kind, Ref: ref, Body: body}); err != nil {
-			return n, err
-		}
-		n++
-	}
-	c.kickOutbox()
-	return n, nil
-}
-
-func (c *Core) resultLabel(state string) string {
-	switch state {
-	case "failed":
-		return c.t("Failed: ", "未完成：")
-	case "cancelled":
-		return c.t("Cancelled: ", "已取消：")
-	}
-	return c.t("Done: ", "已完成：")
-}
-
-func (c *Core) askAsNotice(m contract.Message) contract.Message {
-	pri := contract.PriUrgent
-	return contract.Message{ID: m.ID, Kind: contract.KindNotice, At: m.At, Thread: m.Thread, Agent: m.Agent, Pri: &pri,
-		Text: c.t("Needs a decision on another device: ", "需要在其他设备上确认：") + m.Text}
-}
-
 // ------------------------------------------------------------- notices
 
 // NoticeRequest is a notice from an agent to the owner.
@@ -342,7 +291,11 @@ func (c *Core) Notify(r NoticeRequest) (string, int, error) {
 		return "", 0, err
 	}
 	c.st.PutMessage("", "out", m)
-	n, err := c.fanout(m, nil)
+	ev := routing.Event{Class: routing.Notices, Thread: m.Thread, Pri: m.Priority()}
+	if kind == contract.KindText {
+		ev.Class, ev.Ev = routing.Conversation, routing.EvAgent
+	}
+	n, err := c.deliver(m, spec{ev: ev})
 	return m.ID, n, err
 }
 
@@ -399,8 +352,24 @@ type AskRequest struct {
 	Detail   string   `json:"detail,omitempty"`
 	Preview  string   `json:"preview,omitempty"`
 	TaskID   string   `json:"task_id,omitempty"`
-	Source   string   `json:"source,omitempty"` // hook, mcp, cli
+	Source   string   `json:"source,omitempty"` // hook:claude, mcp, cli, anet-one
 	Headless bool     `json:"headless,omitempty"`
+	App      string   `json:"app,omitempty"`     // the agent's application; default from the task or the source
+	Present  bool     `json:"present,omitempty"` // the caller saw the owner at this computer
+}
+
+// appOf names the application of a request's source.
+func appOf(source string) string {
+	switch {
+	case strings.HasPrefix(source, "hook:claude"):
+		return contract.AppClaudeCode
+	case source == "anet-one", source == "mcp", source == "cli", source == "scheduler":
+		if source == "anet-one" {
+			return contract.AppANetOne
+		}
+		return source
+	}
+	return ""
 }
 
 // CreateAsk stores an ask and sends it to every device. It fails with
@@ -437,15 +406,30 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	if err := contract.Validate(&m); err != nil {
 		return store.Ask{}, err
 	}
-	devs, err := c.st.Devices()
+	var task store.Task
+	if r.TaskID != "" {
+		task, _, _ = c.st.Task(r.TaskID)
+	}
+	app := r.App
+	if app == "" {
+		app = task.App
+	}
+	if app == "" {
+		app = appOf(r.Source)
+	}
+	pol := c.Policy()
+	switch pol.DecisionMode(m.Thread, app, a.Form) {
+	case routing.Never:
+		return store.Ask{}, fail("no_surface", "the routing policy sends no requests of this agent to devices")
+	case routing.Away:
+		if !r.Headless && (r.Present || c.Present()) {
+			return store.Ask{}, fail("owner_present", "the owner is at this computer; the routing policy sends this request to devices only when the owner is away")
+		}
+	}
+	ev := routing.Event{Class: routing.Decisions, Thread: m.Thread, App: app, Pri: contract.PriUrgent, TaskID: r.TaskID, TaskFrom: task.From}
+	answerable, err := c.answerable(m, ev, pol)
 	if err != nil {
 		return store.Ask{}, err
-	}
-	answerable := 0
-	for _, d := range devs {
-		if d.Has(contract.FeatAsk) && contract.Fits(a, limitsOf(d)) {
-			answerable++
-		}
 	}
 	if answerable == 0 {
 		return store.Ask{}, fail("no_surface", "no device in the owner's group can answer this request")
@@ -456,15 +440,46 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	}
 	c.waiter(m.ID)
 	c.st.Audit(m.ID, "ask_created", map[string]any{"risk": a.Risk, "category": a.Category, "expires": a.Expires, "source": r.Source, "devices": answerable})
-	if r.TaskID != "" {
-		c.st.SetTaskState(r.TaskID, "claimed", "")
+	if r.TaskID != "" && task.ID != "" {
+		if !task.Ended() {
+			c.st.SetTaskState(r.TaskID, "claimed", "")
+		}
+		c.promote(task)
 	}
-	sent, err := c.fanout(m, nil)
+	sent, err := c.deliver(m, spec{ev: ev})
 	if err != nil {
 		return rec, err
 	}
 	c.logf("ask %s (risk %d) sent to %d devices", m.ID, a.Risk, sent)
+	if task.ID != "" && !task.Ended() {
+		c.TaskStatus(task.ID, contract.Status{State: "waiting", Ev: contract.EvWaiting, Ask: m.ID})
+	}
 	return rec, nil
+}
+
+// answerable counts the devices that receive a request as one they can
+// answer before it expires: not switched off, not held by quiet hours
+// beyond its expiry, and able to show it.
+func (c *Core) answerable(m contract.Message, ev routing.Event, pol routing.Policy) (int, error) {
+	devs, err := c.st.Devices()
+	if err != nil {
+		return 0, err
+	}
+	at := time.Unix(now(), 0).In(c.loc)
+	n := 0
+	for _, d := range devs {
+		if d.Kind == contract.DeviceRegistrar {
+			continue
+		}
+		r := pol.Route(ev, routing.Device{AID: d.AID, Kind: d.Kind}, at)
+		if !r.Send || (r.HoldUntil > 0 && r.HoldUntil >= m.Ask.Expires) {
+			continue
+		}
+		if contract.Answerable(m, receiver(d)) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // WaitAsk blocks until the ask is decided or ctx ends, and returns it.
@@ -503,9 +518,15 @@ func (c *Core) CancelAsk(id string) error {
 	return nil
 }
 
-// closeAsk wakes the agent's waiters and tells the devices that hold the ask.
+// closeAsk wakes the agent's waiters and tells the devices that hold the
+// ask; the task that waited for it is running again.
 func (c *Core) closeAsk(a store.Ask, reason, byName string, choice *int) {
 	c.wake(a.Msg.ID)
+	if a.TaskID != "" {
+		if t, ok, _ := c.st.Task(a.TaskID); ok && !t.Ended() && !t.Provisional {
+			defer c.TaskStatus(t.ID, contract.Status{State: "running", Ev: contract.EvResumed})
+		}
+	}
 	holders, err := c.st.CancelPending(a.Msg.ID)
 	if err != nil {
 		c.logf("close %s: %v", a.Msg.ID, err)
@@ -689,7 +710,7 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 			}
 			break
 		}
-		ack.Task = c.newTask(caller, m, files)
+		ack.Task = c.newTask(caller, d.Name, "device", m, files)
 	case contract.KindRead:
 		// Read marks go to the owner's other devices that keep them.
 		only := map[string]bool{}
@@ -712,11 +733,12 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 				"未能识别这条语音（没有转写）。请在卡片能连接 ANet Local 的网络中重新录音，或改发文字。"))
 			break
 		}
-		if t, ok, _ := c.st.OpenTask(m.Thread); ok && t.State == "claimed" {
-			c.st.AddTaskInput(t.ID, m.ID, m.Text)
-			ack.Task = "input"
+		if t, ok := c.taskOf(m.ReplyTo); ok {
+			ack.Task, ack.Reason = c.toTask(t, d, m, files)
+		} else if t, ok, _ := c.st.OpenTask(m.Thread); ok && t.State == "claimed" {
+			ack.Task, ack.Reason = c.toTask(t, d, m, files)
 		} else {
-			ack.Task = c.newTask(caller, m, files)
+			ack.Task = c.newTask(caller, d.Name, "device", m, files)
 		}
 	}
 	b, _ := json.Marshal(ack)
@@ -725,8 +747,64 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 	return ack, nil
 }
 
-func (c *Core) newTask(caller string, m contract.Message, files []IncomingFile) string {
-	t := store.Task{ID: m.ID, Thread: m.Thread, From: caller, Text: m.Text, State: "open"}
+// taskOf resolves the task a reply refers to: the task itself, or a
+// message about it.
+func (c *Core) taskOf(ref string) (store.Task, bool) {
+	if ref == "" {
+		return store.Task{}, false
+	}
+	if t, ok, _ := c.st.Task(ref); ok {
+		return t, true
+	}
+	if m, ok, _ := c.st.MessageByID(ref); ok && m.Msg.ReplyTo != "" && m.Msg.ReplyTo != ref {
+		if t, ok, _ := c.st.Task(m.Msg.ReplyTo); ok {
+			return t, true
+		}
+	}
+	return store.Task{}, false
+}
+
+// toTask gives the owner's text to a task: input to the agent while the
+// task is open, with a copy for the owner's other devices that read
+// tasks; a follow-up task when the task has ended (the switch followups),
+// or a refusal.
+func (c *Core) toTask(t store.Task, d store.Device, m contract.Message, files []IncomingFile) (string, string) {
+	if t.Ended() {
+		if !c.Policy().Followups {
+			return "refused", contract.ReasonTaskEnded
+		}
+		m.Thread = t.Thread
+		id := c.newTaskAfter(d.AID, d.Name, m, files, t.ID)
+		return id, ""
+	}
+	if t.State == "open" {
+		// Not taken yet: the text adds to what the agent will read.
+		c.st.AddInput(store.Input{TaskID: t.ID, MsgID: m.ID, Text: m.Text, FromAID: d.AID, FromName: d.Name})
+		return "input", ""
+	}
+	c.st.AddInput(store.Input{TaskID: t.ID, MsgID: m.ID, Text: m.Text, FromAID: d.AID, FromName: d.Name})
+	if !t.Provisional && strings.TrimSpace(m.Text) != "" {
+		// A copy of the owner's own text carries no agent.
+		cp := contract.Message{ID: m.ID, Kind: contract.KindText, At: m.At, ReplyTo: t.ID, Thread: t.Thread, Text: m.Text, Task: c.taskObject(t)}
+		if contract.Validate(&cp) == nil {
+			ev := c.taskEvent(t, routing.Conversation, routing.EvOwner)
+			ev.Pri = contract.PriSilent
+			c.deliver(cp, spec{ev: ev, filter: func(o store.Device) bool { return o.AID != d.AID && o.Has(contract.FeatTask) }})
+		}
+	}
+	return "input", ""
+}
+
+func (c *Core) newTask(caller, origin, source string, m contract.Message, files []IncomingFile) string {
+	return c.newTaskWith(store.Task{ID: m.ID, Thread: m.Thread, From: caller, Text: m.Text, State: "open", Origin: origin, Source: source}, m, files)
+}
+
+// newTaskAfter submits a follow-up of an ended task.
+func (c *Core) newTaskAfter(caller, origin string, m contract.Message, files []IncomingFile, after string) string {
+	return c.newTaskWith(store.Task{ID: m.ID, Thread: m.Thread, From: caller, Text: m.Text, State: "open", Origin: origin, Source: "device", After: after}, m, files)
+}
+
+func (c *Core) newTaskWith(t store.Task, m contract.Message, files []IncomingFile) string {
 	for _, f := range files {
 		if len(f.Data) == 0 || len(f.Data) > 2<<20 {
 			continue
@@ -745,15 +823,16 @@ func (c *Core) newTask(caller string, m contract.Message, files []IncomingFile) 
 		return "refused"
 	}
 	if fresh {
-		c.logf("task %s from %s: %s", t.ID, short(caller), contract.Clip(t.Text, 80))
+		c.logf("task %s from %s: %s", t.ID, short(t.From), contract.Clip(t.Text, 80))
 		c.signalTasks()
 	}
 	return "accepted"
 }
 
 // tell sends a notice to one device.
-func (c *Core) tell(aid, thread, text string) {
-	pri := contract.PriNormal
+func (c *Core) tell(aid, thread, text string) { c.tellPri(aid, thread, text, contract.PriNormal) }
+
+func (c *Core) tellPri(aid, thread, text string, pri int) {
 	m := contract.Message{ID: contract.NewID("n-"), Kind: contract.KindNotice, At: now(), Thread: thread, Agent: c.agent(""), Pri: &pri, Text: text}
 	if contract.Validate(&m) != nil {
 		return
@@ -806,7 +885,7 @@ func (c *Core) NextTask(ctx context.Context, thread string, wait time.Duration) 
 		t, ok, err := c.st.ClaimTask(thread)
 		if err != nil || ok {
 			if ok {
-				c.Progress(t.ID, "running", "")
+				c.announce(t, "status")
 			}
 			return t, ok, err
 		}
@@ -825,53 +904,29 @@ func (c *Core) NextTask(ctx context.Context, thread string, wait time.Duration) 
 
 // Started tells the owner's devices that an agent took a task. Devices that
 // show progress had a status from NextTask; the others get a quiet notice
-// (kept, without an alert), so that a card shows the task was taken.
+// (kept, without an alert) as the routing policy allows: by default only
+// the card that submitted the task, so that it shows the task was taken.
 func (c *Core) Started(t store.Task, agent string) {
-	devs, err := c.st.Devices()
-	if err != nil {
-		return
+	if t.Agent == "" && agent != "" {
+		t.Agent = contract.Clip(agent, contract.MaxNameBytes)
+		c.st.SetTaskAgent(t.ID, t.Agent)
 	}
-	only := map[string]bool{}
-	for _, d := range devs {
-		if !d.Has(contract.FeatStatus) && d.Kind != contract.DeviceRegistrar {
-			only[d.AID] = true
-		}
-	}
-	if len(only) == 0 {
-		return
-	}
-	pri := contract.PriSilent
-	m := contract.Message{ID: contract.NewID("n-"), Kind: contract.KindNotice, At: now(), Thread: t.Thread, Agent: c.agent(agent),
-		Pri: &pri, Text: c.t("Started: ", "已开始：") + t.Text}
-	if contract.Validate(&m) != nil {
-		return
-	}
-	c.st.PutMessage("", "out", m)
-	c.fanout(m, only)
+	c.announce(t, "others")
 }
 
 // TaskInput returns follow-up messages the owner sent to a running task.
 func (c *Core) TaskInput(id string) ([]string, error) { return c.st.TakeTaskInput(id) }
 
-// Progress reports the state of a task to devices that show progress.
+// Progress reports the state of a task (contract 1.0): a milestone while
+// running, waiting when the state is waiting.
 func (c *Core) Progress(id, state, step string) error {
-	t, ok, err := c.st.Task(id)
-	if err != nil || !ok {
-		return fail("unknown_task", "no task %s", id)
-	}
-	if state == "" {
-		state = "running"
-	}
-	m := contract.Message{ID: contract.NewID("m-"), Kind: contract.KindStatus, At: now(), ReplyTo: t.ID, Thread: t.Thread,
-		Agent: c.cfg.Agent, Status: &contract.Status{State: state, Step: step}}
-	if err := contract.Validate(&m); err != nil {
-		return err
-	}
-	_, err = c.fanout(m, nil)
-	return err
+	return c.TaskStatus(id, contract.Status{State: state, Step: step})
 }
 
-// Finish ends a task and sends its result to every device.
+// Finish ends a task and sends its result as the routing policy allows. A
+// provisional task that never became visible ends without a message. The
+// task's grants end with it, and its progress still waiting to be sent is
+// withdrawn.
 func (c *Core) Finish(id, state, text, agent string) error {
 	t, ok, err := c.st.Task(id)
 	if err != nil || !ok {
@@ -880,16 +935,29 @@ func (c *Core) Finish(id, state, text, agent string) error {
 	if state == "" {
 		state = "done"
 	}
+	if state != "done" && state != "failed" && state != "cancelled" {
+		return fail("bad_result", "a task ends done, failed or cancelled")
+	}
 	if err := c.st.SetTaskState(id, state, text); err != nil {
 		return err
 	}
+	c.st.RevokeTaskGrants(id)
+	c.st.CancelKey("progress:" + id)
+	c.signalMessages() // an agent waiting for the task's input learns that it ended
+	if t.Provisional {
+		return nil
+	}
+	if agent == "" {
+		agent = t.Agent
+	}
 	m := contract.Message{ID: contract.NewID("r-"), Kind: contract.KindResult, At: now(), ReplyTo: t.ID, Thread: t.Thread,
-		Agent: c.agent(agent), Text: text, Result: &contract.Result{State: state}}
+		Agent: c.agent(agent), Text: text, Result: &contract.Result{State: state}, Task: c.taskObject(t)}
 	if err := contract.Validate(&m); err != nil {
 		return err
 	}
 	c.st.PutMessage("", "out", m)
-	_, err = c.fanout(m, nil)
+	ev := map[string]string{"done": routing.EvDone, "failed": routing.EvFailed, "cancelled": routing.EvCancelled}[state]
+	_, err = c.deliver(m, spec{ev: c.taskEvent(t, routing.Lifecycle, ev)})
 	return err
 }
 
@@ -984,6 +1052,8 @@ func (c *Core) Run(ctx context.Context) {
 			c.sendDue(ctx)
 		case <-tick.C:
 			c.expireAsks()
+			c.promoteDue()
+			c.sendDigests()
 			c.sendDue(ctx)
 		case <-poll.C:
 			c.pollSent(ctx)
@@ -995,12 +1065,11 @@ func (c *Core) Run(ctx context.Context) {
 }
 
 // Retention: content (messages, decided requests, ended tasks, the
-// upstreams' messages) is kept contentDays, the audit trail and ended
-// grants auditDays; delivered entries of the queue two days, entries a
-// device never fetched 30 days.
+// upstreams' messages) and the audit trail with ended grants are kept as
+// long as the routing policy says (30 and 90 days by default; 0 keeps
+// them); delivered entries of the queue two days, entries a device never
+// fetched 30 days.
 const (
-	contentDays = 30
-	auditDays   = 90
 	settledDays = 2
 	pullDays    = 30
 )
@@ -1010,8 +1079,14 @@ const (
 func (c *Core) Prune() {
 	day := int64(86400)
 	t := now()
-	r := store.Retention{ContentBefore: t - contentDays*day, AuditBefore: t - auditDays*day,
-		SettledBefore: t - settledDays*day, PullBefore: t - pullDays*day}
+	ret := c.Policy().Retention
+	r := store.Retention{SettledBefore: t - settledDays*day, PullBefore: t - pullDays*day}
+	if ret.ContentDays > 0 {
+		r.ContentBefore = t - int64(ret.ContentDays)*day
+	}
+	if ret.AuditDays > 0 {
+		r.AuditBefore = t - int64(ret.AuditDays)*day
+	}
 	p, err := c.st.Prune(r)
 	if err != nil {
 		c.logf("retention: %v", err)
@@ -1197,6 +1272,8 @@ type Status struct {
 	AID      string         `json:"aid"`
 	Name     string         `json:"name"`
 	Version  string         `json:"version"`
+	Contract string         `json:"contract"`
+	Features []string       `json:"features"`
 	Writer   bool           `json:"config_writer"`
 	Devices  []store.Device `json:"devices"`
 	Pending  []store.Ask    `json:"pending"`
@@ -1208,7 +1285,8 @@ type Status struct {
 func (c *Core) Status() Status {
 	devs, _ := c.st.Devices()
 	pend, _ := c.st.PendingAsks()
-	s := Status{AID: c.self, Name: c.cfg.Name, Version: c.Version, Writer: c.Writer, Devices: devs, Pending: pend, Outbox: c.st.OutboxCounts()}
+	s := Status{AID: c.self, Name: c.cfg.Name, Version: c.Version, Contract: contract.Version, Features: contract.InboxFeatures,
+		Writer: c.Writer, Devices: devs, Pending: pend, Outbox: c.st.OutboxCounts()}
 	if ns, err := c.node.Status(); err == nil {
 		s.NodeUp, s.NodeName = true, ns.Version
 	}

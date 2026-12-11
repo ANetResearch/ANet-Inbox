@@ -626,6 +626,12 @@ func (s *Store) DueProvisional(now int64) ([]Task, error) {
 	return s.tasks(`visible=0 AND state IN ('open','claimed') AND promote_at > 0 AND promote_at <= ? ORDER BY promote_at LIMIT 50`, now)
 }
 
+// SetTaskAgent records the agent that took a task.
+func (s *Store) SetTaskAgent(id, agent string) error {
+	_, err := s.db.Exec(`UPDATE task SET agent=? WHERE id=?`, agent, id)
+	return err
+}
+
 // SetTaskProgress records the last status of a task.
 func (s *Store) SetTaskProgress(id string, st contract.Status) error {
 	b, _ := json.Marshal(st)
@@ -947,6 +953,11 @@ func (s *Store) DueDeliveries(now int64, limit int) ([]Delivery, error) {
 // InFlight returns deliveries handed to the node and not yet answered.
 func (s *Store) InFlight() ([]Delivery, error) {
 	return s.deliveries(`state='sent' ORDER BY seq`)
+}
+
+// DeliveriesTo returns the deliveries queued for a device, oldest first.
+func (s *Store) DeliveriesTo(device string) ([]Delivery, error) {
+	return s.deliveries(`device=? ORDER BY seq`, device)
 }
 
 // DeliveriesFor returns the deliveries of a message id.

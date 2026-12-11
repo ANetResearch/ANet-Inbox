@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
 	"github.com/ANetResearch/ANet-Inbox/internal/node"
@@ -34,7 +35,16 @@ func newCore(t *testing.T) *Core {
 	}
 	t.Cleanup(func() { st.Close() })
 	cfg := paths.Config{Name: "Test", Lang: "en", Thread: "agent", AskTTL: 300, HeadlessTTL: 1800}
-	return New(st, node.New(filepath.Join(dir, "node")), lay, cfg, selfAID, t.Logf)
+	c := New(st, node.New(filepath.Join(dir, "node")), lay, cfg, selfAID, t.Logf)
+	c.SetLocation(zoneAt(12))
+	return c
+}
+
+// zoneAt returns a time zone in which it is now about hour o'clock, so that
+// a test meets the quiet hours of the default policy only when it wants
+// to.
+func zoneAt(hour int) *time.Location {
+	return time.FixedZone("test", ((hour-time.Now().UTC().Hour()+36)%24-12)*3600)
 }
 
 // addDevice puts a device in the group directly (AddDevice also edits the
@@ -319,7 +329,7 @@ func TestPruneRemovesOldVoiceFiles(t *testing.T) {
 	c.st.SetTaskState("m-v1", "done", "ok")
 	clock := store.Now
 	defer func() { store.Now = clock }()
-	later := now() + (contentDays+1)*86400
+	later := now() + int64(c.Policy().Retention.ContentDays+1)*86400
 	store.Now = func() int64 { return later }
 	c.Prune()
 	if _, ok, _ := c.st.Task("m-v1"); ok {

@@ -282,7 +282,7 @@ func (c *Core) SendFromPanel(inbox, text string) (string, error) {
 			return "", err
 		}
 		c.st.PutMessage(c.self, "in", m)
-		c.newTask(c.self, m, nil)
+		c.newTask(c.self, c.cfg.Name, "panel", m, nil)
 		c.bumpPanel()
 		return m.ID, nil
 	}
