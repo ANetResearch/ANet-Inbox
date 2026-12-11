@@ -1,6 +1,12 @@
 // Package store keeps the Inbox's state in one SQLite database: the owner's
 // device group, messages, asks, tasks, the delivery queue per device, the
-// pairing window and an audit trail of every arbitration.
+// pairing window, the routing policy, scope grants and an audit trail of
+// every arbitration.
+//
+// The schema has a version (PRAGMA user_version). A database written by an
+// earlier version is migrated in place when it is opened; the migrations
+// only add tables, columns and indexes, so an earlier version can still
+// read a migrated database.
 package store
 
 import (
@@ -17,6 +23,8 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/contract"
 )
 
+// schema is the schema of version 0 (ANet Inbox 0.1). Every later change
+// is a migration, so a new database and a migrated one are the same.
 const schema = `
 CREATE TABLE IF NOT EXISTS device (
   aid TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL,
@@ -63,6 +71,56 @@ CREATE TABLE IF NOT EXISTS remote (
 CREATE INDEX IF NOT EXISTS remote_state ON remote(kind, state, received);
 `
 
+// migrations[i] brings the schema from version i to i+1.
+var migrations = []string{
+	// 1: contract 1.1. Agent tasks, the device's contract version, the
+	// coalescing key of a delivery, the routing policy, scope grants, the
+	// answer fields of 1.1, and indexes for retention.
+	`
+ALTER TABLE device ADD COLUMN contract TEXT NOT NULL DEFAULT '';
+ALTER TABLE device ADD COLUMN hello_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task ADD COLUMN source TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN source_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN app TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN agent TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN visible INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE task ADD COLUMN promote_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task ADD COLUMN after TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN headless INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task ADD COLUMN progress TEXT NOT NULL DEFAULT '';
+CREATE INDEX task_source ON task(source, source_ref, state);
+CREATE INDEX task_thread ON task(thread, state, created);
+CREATE INDEX task_updated ON task(updated);
+ALTER TABLE task_input ADD COLUMN from_aid TEXT NOT NULL DEFAULT '';
+ALTER TABLE task_input ADD COLUMN from_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE ask ADD COLUMN answer TEXT NOT NULL DEFAULT '';
+ALTER TABLE ask ADD COLUMN grant_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX ask_task ON ask(task_id, state);
+CREATE INDEX ask_created ON ask(created);
+ALTER TABLE outbox ADD COLUMN ckey TEXT NOT NULL DEFAULT '';
+CREATE INDEX outbox_ckey ON outbox(device, ckey, state);
+CREATE INDEX outbox_device ON outbox(device, seq);
+CREATE INDEX outbox_created ON outbox(state, created);
+CREATE INDEX message_received ON message(received);
+CREATE INDEX audit_at ON audit(at);
+CREATE INDEX remote_updated ON remote(updated);
+CREATE TABLE routing (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE grants (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL DEFAULT '', thread TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+  max_risk INTEGER NOT NULL DEFAULT 0, until INTEGER NOT NULL DEFAULT 0, ask_id TEXT NOT NULL DEFAULT '',
+  by_aid TEXT NOT NULL DEFAULT '', by_name TEXT NOT NULL DEFAULT '',
+  aid TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '', threads TEXT NOT NULL DEFAULT '[]', may TEXT NOT NULL DEFAULT '[]',
+  created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX grants_match ON grants(kind, revoked, category);
+`,
+}
+
+// SchemaVersion is the schema version this package writes.
+var SchemaVersion = len(migrations)
+
 // Store is the database. All methods are safe for concurrent use; the
 // writes that must be atomic (arbitration) run in one transaction.
 type Store struct {
@@ -80,7 +138,46 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate brings the schema to SchemaVersion, one migration per
+// transaction. A database newer than this program is left as it is: the
+// migrations only add, so this program can still use it.
+func migrate(db *sql.DB) error {
+	var v int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	for ; v < len(migrations); v++ {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(migrations[v]); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migrate the database to version %d: %w", v+1, err)
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, v+1)); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Version returns the schema version of the open database.
+func (s *Store) Version() int {
+	var v int
+	s.db.QueryRow(`PRAGMA user_version`).Scan(&v)
+	return v
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -102,6 +199,8 @@ type Device struct {
 	Via         string          `json:"via,omitempty"`
 	AllowedByUs bool            `json:"allowed_by_us"`
 	LastSeen    int64           `json:"last_seen,omitempty"`
+	Contract    string          `json:"contract,omitempty"` // the contract version it declared; "" is 1.0
+	HelloAt     int64           `json:"hello_at,omitempty"` // when it last declared itself with hello
 }
 
 // Has reports whether the device declared a feature.
@@ -117,17 +216,33 @@ func (d *Device) Has(feature string) bool {
 func (s *Store) PutDevice(d Device) error {
 	f, _ := json.Marshal(d.Features)
 	l, _ := json.Marshal(d.Limits)
-	_, err := s.db.Exec(`INSERT INTO device (aid, kind, name, features, limits, max_risk, added, via, allowed_by_us)
-		VALUES (?,?,?,?,?,?,?,?,?)
+	_, err := s.db.Exec(`INSERT INTO device (aid, kind, name, features, limits, max_risk, added, via, allowed_by_us, contract)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(aid) DO UPDATE SET kind=excluded.kind, name=excluded.name, features=excluded.features,
 		  limits=excluded.limits, max_risk=excluded.max_risk, via=excluded.via,
-		  allowed_by_us=MAX(device.allowed_by_us, excluded.allowed_by_us)`,
-		d.AID, d.Kind, d.Name, string(f), string(l), d.MaxRisk, d.Added, d.Via, b2i(d.AllowedByUs))
+		  allowed_by_us=MAX(device.allowed_by_us, excluded.allowed_by_us), contract=excluded.contract`,
+		d.AID, d.Kind, d.Name, string(f), string(l), d.MaxRisk, d.Added, d.Via, b2i(d.AllowedByUs), d.Contract)
 	return err
 }
 
+// Declare records what a device declared with hello: its contract
+// version, features, limits, highest risk and, when not empty, its name.
+func (s *Store) Declare(aid, version string, features []string, limits contract.Limits, maxRisk int, name string) error {
+	f, _ := json.Marshal(features)
+	l, _ := json.Marshal(limits)
+	res, err := s.db.Exec(`UPDATE device SET contract=?, features=?, limits=?, max_risk=?, name=CASE WHEN ?='' THEN name ELSE ? END, hello_at=? WHERE aid=?`,
+		version, string(f), string(l), maxRisk, name, name, Now(), aid)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("no device %s", aid)
+	}
+	return nil
+}
+
 func (s *Store) Devices() ([]Device, error) {
-	rows, err := s.db.Query(`SELECT aid, kind, name, features, limits, max_risk, added, via, allowed_by_us, last_seen FROM device ORDER BY added`)
+	rows, err := s.db.Query(`SELECT ` + deviceCols + ` FROM device ORDER BY added`)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +259,7 @@ func (s *Store) Devices() ([]Device, error) {
 }
 
 func (s *Store) Device(aid string) (Device, bool, error) {
-	row := s.db.QueryRow(`SELECT aid, kind, name, features, limits, max_risk, added, via, allowed_by_us, last_seen FROM device WHERE aid=?`, aid)
+	row := s.db.QueryRow(`SELECT `+deviceCols+` FROM device WHERE aid=?`, aid)
 	d, err := scanDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Device{}, false, nil
@@ -166,11 +281,13 @@ func (s *Store) TouchDevice(aid string) {
 
 type scanner interface{ Scan(...any) error }
 
+const deviceCols = `aid, kind, name, features, limits, max_risk, added, via, allowed_by_us, last_seen, contract, hello_at`
+
 func scanDevice(r scanner) (Device, error) {
 	var d Device
 	var f, l string
 	var allowed int
-	if err := r.Scan(&d.AID, &d.Kind, &d.Name, &f, &l, &d.MaxRisk, &d.Added, &d.Via, &allowed, &d.LastSeen); err != nil {
+	if err := r.Scan(&d.AID, &d.Kind, &d.Name, &f, &l, &d.MaxRisk, &d.Added, &d.Via, &allowed, &d.LastSeen, &d.Contract, &d.HelloAt); err != nil {
 		return d, err
 	}
 	json.Unmarshal([]byte(f), &d.Features)
@@ -265,6 +382,17 @@ type Ask struct {
 	Decided    int64            `json:"decided,omitempty"`
 	Source     string           `json:"source,omitempty"`
 	AnswerText string           `json:"answer_text,omitempty"`
+	Choices    []int            `json:"choices,omitempty"` // 1.1: form multi
+	Values     [][]string       `json:"values,omitempty"`  // 1.1: form questions
+	Via        string           `json:"via,omitempty"`     // 1.1: the surface that answered
+	Grant      string           `json:"grant,omitempty"`   // the scope grant that decided it, without asking
+}
+
+// answerFields are the 1.1 parts of a decision, kept as JSON.
+type answerFields struct {
+	Choices []int      `json:"choices,omitempty"`
+	Values  [][]string `json:"values,omitempty"`
+	Via     string     `json:"via,omitempty"`
 }
 
 func (s *Store) PutAsk(a Ask) error {
@@ -274,16 +402,21 @@ func (s *Store) PutAsk(a Ask) error {
 	return err
 }
 
-const askCols = `body, task_id, state, choice, scope, until, by_aid, by_name, decided, source, answer_text`
+const askCols = `body, task_id, state, choice, scope, until, by_aid, by_name, decided, source, answer_text, answer, grant_id`
 
 func scanAsk(r scanner) (Ask, error) {
 	var a Ask
-	var body string
+	var body, answer string
 	var choice sql.NullInt64
-	if err := r.Scan(&body, &a.TaskID, &a.State, &choice, &a.Scope, &a.Until, &a.ByAID, &a.ByName, &a.Decided, &a.Source, &a.AnswerText); err != nil {
+	if err := r.Scan(&body, &a.TaskID, &a.State, &choice, &a.Scope, &a.Until, &a.ByAID, &a.ByName, &a.Decided, &a.Source, &a.AnswerText, &answer, &a.Grant); err != nil {
 		return a, err
 	}
 	json.Unmarshal([]byte(body), &a.Msg)
+	if answer != "" {
+		var f answerFields
+		json.Unmarshal([]byte(answer), &f)
+		a.Choices, a.Values, a.Via = f.Choices, f.Values, f.Via
+	}
 	if choice.Valid {
 		c := int(choice.Int64)
 		a.Choice = &c
@@ -320,13 +453,17 @@ func (s *Store) PendingAsks() ([]Ask, error) {
 
 // Decision is the outcome of an answer for DecideAsk.
 type Decision struct {
-	State  string
-	Choice *int
-	Scope  string
-	Until  int64
-	ByAID  string
-	ByName string
-	Text   string
+	State   string
+	Choice  *int
+	Scope   string
+	Until   int64
+	ByAID   string
+	ByName  string
+	Text    string
+	Choices []int
+	Values  [][]string
+	Via     string
+	Grant   string
 }
 
 // DecideAsk moves a waiting ask to a final state in one transaction. It
@@ -349,15 +486,39 @@ func (s *Store) DecideAsk(id string, d Decision) (Ask, bool, error) {
 	if d.Choice != nil {
 		choice = *d.Choice
 	}
-	if _, err := tx.Exec(`UPDATE ask SET state=?, choice=?, scope=?, until=?, by_aid=?, by_name=?, decided=?, answer_text=? WHERE id=? AND state='waiting'`,
-		d.State, choice, d.Scope, d.Until, d.ByAID, d.ByName, Now(), d.Text, id); err != nil {
+	answer := ""
+	if len(d.Choices) > 0 || len(d.Values) > 0 || d.Via != "" {
+		b, _ := json.Marshal(answerFields{Choices: d.Choices, Values: d.Values, Via: d.Via})
+		answer = string(b)
+	}
+	if _, err := tx.Exec(`UPDATE ask SET state=?, choice=?, scope=?, until=?, by_aid=?, by_name=?, decided=?, answer_text=?, answer=?, grant_id=? WHERE id=? AND state='waiting'`,
+		d.State, choice, d.Scope, d.Until, d.ByAID, d.ByName, Now(), d.Text, answer, d.Grant, id); err != nil {
 		return a, false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return a, false, err
 	}
 	a.State, a.Choice, a.Scope, a.Until, a.ByAID, a.ByName, a.Decided, a.AnswerText = d.State, d.Choice, d.Scope, d.Until, d.ByAID, d.ByName, Now(), d.Text
+	a.Choices, a.Values, a.Via, a.Grant = d.Choices, d.Values, d.Via, d.Grant
 	return a, true, nil
+}
+
+// TaskAsks returns the asks of a task, oldest first.
+func (s *Store) TaskAsks(taskID string) ([]Ask, error) {
+	rows, err := s.db.Query(`SELECT `+askCols+` FROM ask WHERE task_id=? ORDER BY created, rowid`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Ask
+	for rows.Next() {
+		a, err := scanAsk(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
 
 // ExpiredAsks returns the ids of waiting asks whose time has passed.
@@ -378,22 +539,40 @@ func (s *Store) ExpiredAsks(now int64) ([]string, error) {
 
 // ------------------------------------------------------------- tasks
 
-// Task is work an owner device gave to an agent on this machine.
+// Task is work for an agent on this machine: given by an owner device, or
+// (1.1) declared by an agent itself (an agent task).
 type Task struct {
 	ID      string `json:"id"`
 	Thread  string `json:"thread"`
-	From    string `json:"from"`
+	From    string `json:"from"` // the AID of the device that submitted it; "" for an agent task
 	Text    string `json:"text"`
 	Voice   string `json:"voice,omitempty"` // file of the voice attachment
 	State   string `json:"state"`           // open, claimed, done, failed, cancelled
 	Created int64  `json:"created"`
 	Updated int64  `json:"updated"`
 	Result  string `json:"result,omitempty"`
+
+	Source      string           `json:"source,omitempty"` // device, panel; for agent tasks hook:claude, mcp, cli, anet-one, turn, ...
+	SourceRef   string           `json:"-"`                // a hash of the source's own reference (a session id); never sent
+	Title       string           `json:"title,omitempty"`
+	Origin      string           `json:"origin,omitempty"` // the name of the device that submitted it
+	App         string           `json:"app,omitempty"`
+	Agent       string           `json:"agent,omitempty"`
+	Provisional bool             `json:"provisional,omitempty"` // not yet shown to devices
+	PromoteAt   int64            `json:"promote_at,omitempty"`  // when a provisional task is shown
+	After       string           `json:"after,omitempty"`       // the ended task this one follows up
+	Headless    bool             `json:"headless,omitempty"`
+	Progress    *contract.Status `json:"progress,omitempty"` // the last status
 }
 
+// Ended reports whether the task has ended.
+func (t Task) Ended() bool { return t.State == "done" || t.State == "failed" || t.State == "cancelled" }
+
 func (s *Store) PutTask(t Task) (bool, error) {
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO task (id, thread, from_aid, text, voice, state, created, updated) VALUES (?,?,?,?,?,?,?,?)`,
-		t.ID, t.Thread, t.From, t.Text, t.Voice, t.State, Now(), Now())
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO task (id, thread, from_aid, text, voice, state, created, updated,
+		source, source_ref, title, origin, app, agent, visible, promote_at, after, headless) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.Thread, t.From, t.Text, t.Voice, t.State, Now(), Now(),
+		t.Source, t.SourceRef, t.Title, t.Origin, t.App, t.Agent, b2i(!t.Provisional), t.PromoteAt, t.After, b2i(t.Headless))
 	if err != nil {
 		return false, err
 	}
@@ -401,12 +580,102 @@ func (s *Store) PutTask(t Task) (bool, error) {
 	return n > 0, nil
 }
 
-const taskCols = `id, thread, from_aid, text, voice, state, created, updated, result`
+const taskCols = `id, thread, from_aid, text, voice, state, created, updated, result,
+	source, source_ref, title, origin, app, agent, visible, promote_at, after, headless, progress`
 
 func scanTask(r scanner) (Task, error) {
 	var t Task
-	err := r.Scan(&t.ID, &t.Thread, &t.From, &t.Text, &t.Voice, &t.State, &t.Created, &t.Updated, &t.Result)
+	var visible, headless int
+	var progress string
+	err := r.Scan(&t.ID, &t.Thread, &t.From, &t.Text, &t.Voice, &t.State, &t.Created, &t.Updated, &t.Result,
+		&t.Source, &t.SourceRef, &t.Title, &t.Origin, &t.App, &t.Agent, &visible, &t.PromoteAt, &t.After, &headless, &progress)
+	t.Provisional, t.Headless = visible == 0, headless != 0
+	if progress != "" {
+		var st contract.Status
+		if json.Unmarshal([]byte(progress), &st) == nil {
+			t.Progress = &st
+		}
+	}
 	return t, err
+}
+
+// AgentTask returns the task of a source with the reference ref that has
+// not ended, the newest first.
+func (s *Store) AgentTask(source, ref string) (Task, bool, error) {
+	t, err := scanTask(s.db.QueryRow(`SELECT `+taskCols+` FROM task WHERE source=? AND source_ref=? AND state IN ('open','claimed') ORDER BY created DESC, rowid DESC LIMIT 1`, source, ref))
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, false, nil
+	}
+	return t, err == nil, err
+}
+
+// ShowTask makes a provisional task visible. It reports whether it was
+// provisional.
+func (s *Store) ShowTask(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE task SET visible=1, updated=? WHERE id=? AND visible=0`, Now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// DueProvisional returns the provisional tasks that are running and due to
+// be shown.
+func (s *Store) DueProvisional(now int64) ([]Task, error) {
+	return s.tasks(`visible=0 AND state IN ('open','claimed') AND promote_at > 0 AND promote_at <= ? ORDER BY promote_at LIMIT 50`, now)
+}
+
+// SetTaskProgress records the last status of a task.
+func (s *Store) SetTaskProgress(id string, st contract.Status) error {
+	b, _ := json.Marshal(st)
+	_, err := s.db.Exec(`UPDATE task SET progress=?, updated=? WHERE id=?`, string(b), Now(), id)
+	return err
+}
+
+// TaskFilter selects tasks for Tasks.
+type TaskFilter struct {
+	State       string // open, ended, all
+	Since       int64  // updated at or after
+	Limit       int
+	Provisional bool // include provisional tasks
+}
+
+// Tasks returns tasks, the most recently updated first.
+func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
+	where := `updated >= ?`
+	switch f.State {
+	case "ended":
+		where += ` AND state IN ('done','failed','cancelled')`
+	case "all":
+	default:
+		where += ` AND state IN ('open','claimed')`
+	}
+	if !f.Provisional {
+		where += ` AND visible=1`
+	}
+	limit := f.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	return s.tasks(where+` ORDER BY updated DESC, rowid DESC LIMIT ?`, f.Since, limit)
+}
+
+func (s *Store) tasks(where string, args ...any) ([]Task, error) {
+	rows, err := s.db.Query(`SELECT `+taskCols+` FROM task WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Task(id string) (Task, bool, error) {
@@ -467,27 +736,88 @@ func (s *Store) SetTaskState(id, state, result string) error {
 
 // AddTaskInput records a follow-up message for a running task.
 func (s *Store) AddTaskInput(taskID, msgID, text string) error {
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO task_input (task_id, msg_id, text, at) VALUES (?,?,?,?)`, taskID, msgID, text, Now())
+	return s.AddInput(Input{TaskID: taskID, MsgID: msgID, Text: text})
+}
+
+// Input is a message the owner sent to a task.
+type Input struct {
+	TaskID   string `json:"task_id"`
+	MsgID    string `json:"id"`
+	Text     string `json:"text"`
+	At       int64  `json:"at"`
+	FromAID  string `json:"from_aid,omitempty"`
+	FromName string `json:"from,omitempty"`
+	Taken    bool   `json:"taken"`
+}
+
+// AddInput records a message for a task; a repeated one is ignored.
+func (s *Store) AddInput(in Input) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO task_input (task_id, msg_id, text, at, from_aid, from_name) VALUES (?,?,?,?,?,?)`,
+		in.TaskID, in.MsgID, in.Text, Now(), in.FromAID, in.FromName)
 	return err
 }
 
 // TakeTaskInput returns the follow-ups of a task not yet taken, oldest first.
 func (s *Store) TakeTaskInput(taskID string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT msg_id, text FROM task_input WHERE task_id=? AND taken=0 ORDER BY at`, taskID)
+	ins, err := s.TakeInputs(taskID)
+	var texts []string
+	for _, in := range ins {
+		texts = append(texts, in.Text)
+	}
+	return texts, err
+}
+
+// TakeInputs returns the messages for a task not yet taken, oldest first,
+// and marks them taken.
+func (s *Store) TakeInputs(taskID string) ([]Input, error) {
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
-	var ids, texts []string
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE task_id=? AND taken=0 ORDER BY at, rowid`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	ins, err := scanInputs(rows)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(`UPDATE task_input SET taken=1 WHERE task_id=? AND taken=0`, taskID); err != nil {
+		return nil, err
+	}
+	return ins, tx.Commit()
+}
+
+// Inputs returns every message for a task, oldest first.
+func (s *Store) Inputs(taskID string) ([]Input, error) {
+	rows, err := s.db.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE task_id=? ORDER BY at, rowid`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return scanInputs(rows)
+}
+
+// PendingInputs reports whether a task has messages not yet taken.
+func (s *Store) PendingInputs(taskID string) bool {
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM task_input WHERE task_id=? AND taken=0`, taskID).Scan(&n)
+	return n > 0
+}
+
+func scanInputs(rows *sql.Rows) ([]Input, error) {
+	defer rows.Close()
+	var out []Input
 	for rows.Next() {
-		var id, text string
-		rows.Scan(&id, &text)
-		ids, texts = append(ids, id), append(texts, text)
+		var in Input
+		var taken int
+		if err := rows.Scan(&in.TaskID, &in.MsgID, &in.Text, &in.At, &in.FromAID, &in.FromName, &taken); err != nil {
+			return nil, err
+		}
+		in.Taken = taken != 0
+		out = append(out, in)
 	}
-	rows.Close()
-	for _, id := range ids {
-		s.db.Exec(`UPDATE task_input SET taken=1 WHERE task_id=? AND msg_id=?`, taskID, id)
-	}
-	return texts, nil
+	return out, rows.Err()
 }
 
 // ------------------------------------------------------------- outbox
@@ -502,26 +832,92 @@ type Delivery struct {
 	Body     []byte
 	File     string
 	Attempts int
-	NextAt   int64
-	State    string // pending, sent, done, failed, cancelled
+	NextAt   int64  // not before this time; Enqueue: 0 for now
+	State    string // pending, sent, done, failed, cancelled; for a device that fetches its messages: pull, pulled
 	A2ATask  string
 	SentAt   int64
 	Ack      string
 	Error    string
+	CKey     string // coalescing key: a newer delivery with the same key replaces one still waiting
 }
 
+// Enqueue queues a delivery: pending (sent by the Inbox), or pull (fetched
+// by the device with inbox.query/1 sync).
 func (s *Store) Enqueue(d Delivery) error {
-	_, err := s.db.Exec(`INSERT INTO outbox (device, msg_id, kind, ref, body, file, next_at, state, created) VALUES (?,?,?,?,?,?,?,?,?)`,
-		d.Device, d.MsgID, d.Kind, d.Ref, string(d.Body), d.File, Now(), "pending", Now())
+	_, err := s.enqueue(s.db, d, Now())
 	return err
 }
 
-const deliveryCols = `seq, device, msg_id, kind, ref, body, file, attempts, next_at, state, a2a_task, sent_at, ack, error`
+type execer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func (s *Store) enqueue(x execer, d Delivery, next int64) (int64, error) {
+	if d.NextAt > next {
+		next = d.NextAt
+	}
+	state := d.State
+	if state == "" {
+		state = "pending"
+	}
+	res, err := x.Exec(`INSERT INTO outbox (device, msg_id, kind, ref, body, file, next_at, state, created, ckey) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		d.Device, d.MsgID, d.Kind, d.Ref, string(d.Body), d.File, next, state, Now(), d.CKey)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// EnqueueCoalesced queues a delivery with a coalescing key. A delivery of
+// the same device and key that is still waiting is rewritten with the new
+// message instead (replaced is true); otherwise the new one is sent no
+// sooner than every seconds after the last one with that key.
+func (s *Store) EnqueueCoalesced(d Delivery, every int64) (replaced bool, err error) {
+	if d.CKey == "" {
+		return false, s.Enqueue(d)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var seq int64
+	err = tx.QueryRow(`SELECT seq FROM outbox WHERE device=? AND ckey=? AND state IN ('pending','pull') ORDER BY seq DESC LIMIT 1`, d.Device, d.CKey).Scan(&seq)
+	switch {
+	case err == nil:
+		if _, err := tx.Exec(`UPDATE outbox SET msg_id=?, kind=?, ref=?, body=? WHERE seq=?`, d.MsgID, d.Kind, d.Ref, string(d.Body), seq); err != nil {
+			return false, err
+		}
+		return true, tx.Commit()
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, err
+	}
+	next := Now()
+	var last sql.NullInt64
+	tx.QueryRow(`SELECT MAX(next_at) FROM outbox WHERE device=? AND ckey=?`, d.Device, d.CKey).Scan(&last)
+	if last.Valid && every > 0 && last.Int64+every > next {
+		next = last.Int64 + every
+	}
+	if _, err := s.enqueue(tx, d, next); err != nil {
+		return false, err
+	}
+	return false, tx.Commit()
+}
+
+// CancelKey withdraws the deliveries with a coalescing key that are still
+// waiting, for every device (a result removes its task's pending
+// progress).
+func (s *Store) CancelKey(ckey string) error {
+	_, err := s.db.Exec(`UPDATE outbox SET state='cancelled' WHERE ckey=? AND state IN ('pending','pull')`, ckey)
+	return err
+}
+
+const deliveryCols = `seq, device, msg_id, kind, ref, body, file, attempts, next_at, state, a2a_task, sent_at, ack, error, ckey`
 
 func scanDelivery(r scanner) (Delivery, error) {
 	var d Delivery
 	var body string
-	err := r.Scan(&d.Seq, &d.Device, &d.MsgID, &d.Kind, &d.Ref, &body, &d.File, &d.Attempts, &d.NextAt, &d.State, &d.A2ATask, &d.SentAt, &d.Ack, &d.Error)
+	err := r.Scan(&d.Seq, &d.Device, &d.MsgID, &d.Kind, &d.Ref, &body, &d.File, &d.Attempts, &d.NextAt, &d.State, &d.A2ATask, &d.SentAt, &d.Ack, &d.Error, &d.CKey)
 	d.Body = []byte(body)
 	return d, err
 }
@@ -584,12 +980,13 @@ func (s *Store) BumpAttempt(seq int64) {
 }
 
 // CancelPending cancels the deliveries of an ask that have not been handed
-// to the node yet, and returns the devices that already have it.
+// to the node, or fetched by the device, yet, and returns the devices that
+// already have it.
 func (s *Store) CancelPending(ref string) ([]string, error) {
-	if _, err := s.db.Exec(`UPDATE outbox SET state='cancelled' WHERE ref=? AND kind=? AND state='pending'`, ref, contract.KindAsk); err != nil {
+	if _, err := s.db.Exec(`UPDATE outbox SET state='cancelled' WHERE ref=? AND kind=? AND state IN ('pending','pull')`, ref, contract.KindAsk); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT DISTINCT device FROM outbox WHERE ref=? AND kind=? AND state IN ('sent','done')`, ref, contract.KindAsk)
+	rows, err := s.db.Query(`SELECT DISTINCT device FROM outbox WHERE ref=? AND kind=? AND state IN ('sent','done','pulled')`, ref, contract.KindAsk)
 	if err != nil {
 		return nil, err
 	}
@@ -601,6 +998,51 @@ func (s *Store) CancelPending(ref string) ([]string, error) {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// Sync returns the deliveries for a device after the cursor since, in
+// order, at most maxBytes of bodies (at least one), and the next cursor.
+//
+// For a device that fetches its messages (pull), since acknowledges every
+// delivery returned before up to and including since; deliveries returned
+// and not acknowledged are returned again. A delivery held until later
+// (quiet hours) is returned once it is due, whatever the cursor. For a
+// device that the Inbox calls, Sync is a read of what was queued for it.
+func (s *Store) Sync(device string, pull bool, since int64, maxBytes int) ([]Delivery, int64, bool, error) {
+	now := Now()
+	var where string
+	args := []any{device}
+	if pull {
+		if _, err := s.db.Exec(`UPDATE outbox SET state='done' WHERE device=? AND state='pulled' AND seq<=?`, device, since); err != nil {
+			return nil, since, false, err
+		}
+		where = `device=? AND state IN ('pull','pulled') AND next_at<=? ORDER BY seq LIMIT 201`
+		args = append(args, now)
+	} else {
+		where = `device=? AND seq>? AND state IN ('pending','sent','done') AND next_at<=? ORDER BY seq LIMIT 201`
+		args = append(args, since, now)
+	}
+	ds, err := s.deliveries(where, args...)
+	if err != nil {
+		return nil, since, false, err
+	}
+	var out []Delivery
+	size, cursor, more := 0, since, false
+	for i, d := range ds {
+		if i == 200 || (len(out) > 0 && size+len(d.Body) > maxBytes) {
+			more = true
+			break
+		}
+		out = append(out, d)
+		size += len(d.Body)
+		cursor = max(cursor, d.Seq)
+	}
+	if pull {
+		for _, d := range out {
+			s.db.Exec(`UPDATE outbox SET state='pulled', attempts=attempts+1, sent_at=? WHERE seq=? AND state='pull'`, now, d.Seq)
+		}
+	}
+	return out, cursor, more, nil
 }
 
 // OutboxCounts reports deliveries by state.
@@ -618,6 +1060,242 @@ func (s *Store) OutboxCounts() map[string]int {
 		out[st] = n
 	}
 	return out
+}
+
+// ------------------------------------------------------------- grants
+
+// Grant lets the Inbox decide requests without asking. A scope grant comes
+// from an allowing answer with the scope task (the same task and category)
+// or timed (the same thread and category, until a time). A peer grant
+// (reserved; created only on a local surface) names a person other than
+// the owner and what they may do.
+type Grant struct {
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`            // scope, peer
+	Scope    string   `json:"scope,omitempty"` // task, timed
+	TaskID   string   `json:"task_id,omitempty"`
+	Thread   string   `json:"thread,omitempty"`
+	Category string   `json:"category,omitempty"`
+	MaxRisk  int      `json:"max_risk"`
+	Until    int64    `json:"until,omitempty"`
+	AskID    string   `json:"ask_id,omitempty"` // the request whose answer created it
+	ByAID    string   `json:"by_aid,omitempty"`
+	ByName   string   `json:"by_name,omitempty"`
+	AID      string   `json:"aid,omitempty"`   // peer
+	Label    string   `json:"label,omitempty"` // peer
+	Threads  []string `json:"threads,omitempty"`
+	May      []string `json:"may,omitempty"`
+	Created  int64    `json:"created"`
+	Revoked  int64    `json:"revoked,omitempty"`
+}
+
+const grantCols = `id, kind, scope, task_id, thread, category, max_risk, until, ask_id, by_aid, by_name, aid, label, threads, may, created, revoked`
+
+func scanGrant(r scanner) (Grant, error) {
+	var g Grant
+	var threads, may string
+	err := r.Scan(&g.ID, &g.Kind, &g.Scope, &g.TaskID, &g.Thread, &g.Category, &g.MaxRisk, &g.Until, &g.AskID, &g.ByAID, &g.ByName,
+		&g.AID, &g.Label, &threads, &may, &g.Created, &g.Revoked)
+	json.Unmarshal([]byte(threads), &g.Threads)
+	json.Unmarshal([]byte(may), &g.May)
+	return g, err
+}
+
+func (s *Store) PutGrant(g Grant) error {
+	threads, _ := json.Marshal(g.Threads)
+	may, _ := json.Marshal(g.May)
+	if g.Threads == nil {
+		threads = []byte("[]")
+	}
+	if g.May == nil {
+		may = []byte("[]")
+	}
+	if g.Created == 0 {
+		g.Created = Now()
+	}
+	_, err := s.db.Exec(`INSERT INTO grants (`+grantCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		g.ID, g.Kind, g.Scope, g.TaskID, g.Thread, g.Category, g.MaxRisk, g.Until, g.AskID, g.ByAID, g.ByName,
+		g.AID, g.Label, string(threads), string(may), g.Created, g.Revoked)
+	return err
+}
+
+// MatchGrant returns the newest scope grant that decides a request of a
+// task (scope task) or a thread (scope timed, not yet over) in a category,
+// at a risk no higher than the grant's.
+func (s *Store) MatchGrant(taskID, thread, category string, risk int, now int64) (Grant, bool, error) {
+	g, err := scanGrant(s.db.QueryRow(`SELECT `+grantCols+` FROM grants WHERE kind='scope' AND revoked=0 AND category=? AND max_risk>=?
+		AND ((scope='task' AND task_id<>'' AND task_id=?) OR (scope='timed' AND thread=? AND until>?))
+		ORDER BY created DESC, rowid DESC LIMIT 1`, category, risk, taskID, thread, now))
+	if errors.Is(err, sql.ErrNoRows) {
+		return g, false, nil
+	}
+	return g, err == nil, err
+}
+
+// Grants returns the grants that are in force (all when active is false),
+// newest first.
+func (s *Store) Grants(active bool, now int64) ([]Grant, error) {
+	q := `SELECT ` + grantCols + ` FROM grants`
+	var args []any
+	if active {
+		q += ` WHERE revoked=0 AND (until=0 OR until>?)`
+		args = append(args, now)
+	}
+	rows, err := s.db.Query(q+` ORDER BY created DESC, rowid DESC LIMIT 200`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Grant{}
+	for rows.Next() {
+		g, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// RevokeGrant ends a grant. It reports whether the grant was in force.
+func (s *Store) RevokeGrant(id string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE grants SET revoked=? WHERE id=? AND revoked=0`, Now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// RevokeTaskGrants ends the grants of a task (when it ends).
+func (s *Store) RevokeTaskGrants(taskID string) error {
+	_, err := s.db.Exec(`UPDATE grants SET revoked=? WHERE task_id=? AND revoked=0`, Now(), taskID)
+	return err
+}
+
+// ------------------------------------------------------------- routing
+
+// Routing returns the stored routing policy (JSON), or "" when none is
+// stored.
+func (s *Store) Routing() string {
+	var v string
+	s.db.QueryRow(`SELECT v FROM routing WHERE k='policy'`).Scan(&v)
+	return v
+}
+
+// SetRouting stores the routing policy (JSON).
+func (s *Store) SetRouting(v string) error {
+	_, err := s.db.Exec(`INSERT INTO routing (k, v, updated) VALUES ('policy',?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated=excluded.updated`, v, Now())
+	return err
+}
+
+// ------------------------------------------------------------- retention
+
+// Retention names what Prune removes: content (messages, decided
+// requests, ended tasks with their messages, the upstreams' messages)
+// older than ContentBefore, the audit trail and grants that ended before
+// AuditBefore, settled deliveries created before SettledBefore and
+// deliveries a device never fetched created before PullBefore. A zero
+// time removes nothing of its kind.
+type Retention struct {
+	ContentBefore int64
+	AuditBefore   int64
+	SettledBefore int64
+	PullBefore    int64
+}
+
+// Pruned counts what Prune removed. Files are voice files of removed
+// tasks, for the caller to delete.
+type Pruned struct {
+	Messages, Asks, Tasks, Remote, Deliveries, Audit, Grants int64
+	Files                                                    []string
+}
+
+// Prune removes what is older than the retention allows.
+func (s *Store) Prune(r Retention) (Pruned, error) {
+	var p Pruned
+	exec := func(n *int64, q string, args ...any) error {
+		res, err := s.db.Exec(q, args...)
+		if err != nil {
+			return err
+		}
+		k, _ := res.RowsAffected()
+		*n += k
+		return nil
+	}
+	if r.ContentBefore > 0 {
+		ended := `state IN ('done','failed','cancelled') AND updated < ?`
+		rows, err := s.db.Query(`SELECT voice FROM task WHERE voice<>'' AND `+ended, r.ContentBefore)
+		if err != nil {
+			return p, err
+		}
+		for rows.Next() {
+			var f string
+			rows.Scan(&f)
+			p.Files = append(p.Files, f)
+		}
+		rows.Close()
+		var inputs int64
+		for _, step := range []struct {
+			n *int64
+			q string
+		}{
+			{&p.Messages, `DELETE FROM message WHERE received < ?`},
+			{&p.Asks, `DELETE FROM ask WHERE state<>'waiting' AND created < ?`},
+			{&inputs, `DELETE FROM task_input WHERE task_id IN (SELECT id FROM task WHERE ` + ended + `)`},
+			{&p.Remote, `DELETE FROM remote WHERE updated < ?`},
+		} {
+			if err := exec(step.n, step.q, r.ContentBefore); err != nil {
+				return p, err
+			}
+		}
+		if err := exec(&p.Tasks, `DELETE FROM task WHERE `+ended, r.ContentBefore); err != nil {
+			return p, err
+		}
+	}
+	if r.AuditBefore > 0 {
+		if err := exec(&p.Audit, `DELETE FROM audit WHERE at < ?`, r.AuditBefore); err != nil {
+			return p, err
+		}
+		if err := exec(&p.Grants, `DELETE FROM grants WHERE (revoked>0 AND revoked < ?) OR (revoked=0 AND until>0 AND until < ?)`, r.AuditBefore, r.AuditBefore); err != nil {
+			return p, err
+		}
+	}
+	if r.SettledBefore > 0 {
+		if err := exec(&p.Deliveries, `DELETE FROM outbox WHERE state IN ('done','failed','cancelled') AND created < ?`, r.SettledBefore); err != nil {
+			return p, err
+		}
+		s.db.Exec(`DELETE FROM pair WHERE used=1 AND expires < ?`, r.SettledBefore)
+	}
+	if r.PullBefore > 0 {
+		if err := exec(&p.Deliveries, `DELETE FROM outbox WHERE state IN ('pull','pulled') AND created < ?`, r.PullBefore); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
+}
+
+// TaskMessages returns the stored messages about a task: those that name
+// it in reply_to and the message that submitted it, oldest first.
+func (s *Store) TaskMessages(taskID string, limit int) ([]Message, error) {
+	rows, err := s.db.Query(`SELECT peer, dir, received, body, ack FROM message WHERE id=? OR json_extract(body, '$.reply_to')=?
+		ORDER BY received DESC, rowid DESC LIMIT ?`, taskID, taskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		var m Message
+		var body string
+		if err := rows.Scan(&m.Peer, &m.Dir, &m.Received, &body, &m.Ack); err != nil {
+			return nil, err
+		}
+		json.Unmarshal([]byte(body), &m.Msg)
+		out = append(out, m)
+	}
+	slices.Reverse(out)
+	return out, rows.Err()
 }
 
 // ------------------------------------------------------------- pairing

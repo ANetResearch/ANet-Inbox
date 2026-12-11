@@ -974,6 +974,8 @@ func (c *Core) Run(ctx context.Context) {
 	defer tick.Stop()
 	poll := time.NewTicker(2 * time.Second)
 	defer poll.Stop()
+	prune := time.NewTimer(time.Minute)
+	defer prune.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -985,7 +987,45 @@ func (c *Core) Run(ctx context.Context) {
 			c.sendDue(ctx)
 		case <-poll.C:
 			c.pollSent(ctx)
+		case <-prune.C:
+			c.Prune()
+			prune.Reset(time.Hour)
 		}
+	}
+}
+
+// Retention: content (messages, decided requests, ended tasks, the
+// upstreams' messages) is kept contentDays, the audit trail and ended
+// grants auditDays; delivered entries of the queue two days, entries a
+// device never fetched 30 days.
+const (
+	contentDays = 30
+	auditDays   = 90
+	settledDays = 2
+	pullDays    = 30
+)
+
+// Prune removes what the retention no longer keeps, with the voice files
+// of the tasks it removes.
+func (c *Core) Prune() {
+	day := int64(86400)
+	t := now()
+	r := store.Retention{ContentBefore: t - contentDays*day, AuditBefore: t - auditDays*day,
+		SettledBefore: t - settledDays*day, PullBefore: t - pullDays*day}
+	p, err := c.st.Prune(r)
+	if err != nil {
+		c.logf("retention: %v", err)
+		return
+	}
+	for _, f := range p.Files {
+		// Only files the Inbox wrote, in its own directory.
+		if filepath.Dir(filepath.Clean(f)) == filepath.Clean(c.lay.Files()) {
+			os.Remove(f)
+		}
+	}
+	if n := p.Messages + p.Asks + p.Tasks + p.Remote + p.Audit + p.Grants; n > 0 {
+		c.logf("retention: removed %d messages, %d requests, %d tasks, %d upstream messages, %d audit entries, %d grants",
+			p.Messages, p.Asks, p.Tasks, p.Remote, p.Audit, p.Grants)
 	}
 }
 

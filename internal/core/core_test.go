@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -301,5 +302,30 @@ func TestAnswerWithoutChoice(t *testing.T) {
 	}
 	if got, _, _ := c.st.Ask(a.Msg.ID); got.State != "waiting" {
 		t.Fatalf("state %s, want waiting", got.State)
+	}
+}
+
+func TestPruneRemovesOldVoiceFiles(t *testing.T) {
+	c := newCore(t)
+	addCard(t, c)
+	audio := []IncomingFile{{Name: "m-v1.ul", Data: []byte{1, 2, 3}}}
+	if ack, _ := c.Receive(cardAID, contract.Message{ID: "m-v1", Kind: contract.KindVoice, At: 1, Text: "run it"}, audio); ack.Task != "accepted" {
+		t.Fatalf("ack %+v", ack)
+	}
+	task, _, _ := c.st.Task("m-v1")
+	if task.Voice == "" {
+		t.Fatal("no voice file")
+	}
+	c.st.SetTaskState("m-v1", "done", "ok")
+	clock := store.Now
+	defer func() { store.Now = clock }()
+	later := now() + (contentDays+1)*86400
+	store.Now = func() int64 { return later }
+	c.Prune()
+	if _, ok, _ := c.st.Task("m-v1"); ok {
+		t.Fatal("the task was kept")
+	}
+	if _, err := os.Stat(task.Voice); !os.IsNotExist(err) {
+		t.Fatalf("the voice file was kept: %v", err)
 	}
 }
