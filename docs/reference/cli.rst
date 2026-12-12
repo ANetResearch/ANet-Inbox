@@ -11,7 +11,9 @@ Setup
 
 ``anet-inbox install [--anet PATH] [--name NAME] [--lang en|zh] [--service] [--yes]``
     Declares the Inbox's capabilities on the node and restarts it once. See
-    :doc:`../intro/install`.
+    :doc:`../intro/install`. With ``--service`` (the default on macOS) the
+    Inbox starts at login; an Inbox outside ``~/.anet-inbox`` has a login
+    service of its own, named after a hash of its directory.
 
 ``anet-inbox uninstall [--anet PATH] [--yes]``
     Withdraws the capabilities and restarts the node.

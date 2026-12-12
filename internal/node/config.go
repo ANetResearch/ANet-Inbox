@@ -49,10 +49,15 @@ func canonical(v any) string {
 	return string(b)
 }
 
-// ForeignWriter reports another program that owns the node's service
-// declarations on this machine (ANet Local), or "".
-func ForeignWriter() string {
+// ForeignWriter reports another program that owns the service declarations
+// of the node in dataDir (ANet Local), or "". ANet Local writes only the
+// node in the default data directory (~/.anet); an Inbox on a node elsewhere
+// declares its capabilities itself.
+func ForeignWriter(dataDir string) string {
 	home, _ := os.UserHomeDir()
+	if !sameDir(dataDir, filepath.Join(home, ".anet")) {
+		return ""
+	}
 	for _, p := range []string{
 		filepath.Join(home, "Library", "Application Support", "ANetLocal"),
 		filepath.Join(home, ".anet-local", "run", "anet-local.sock"),
@@ -272,4 +277,17 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
+}
+
+// sameDir reports whether two paths name the same directory (after cleaning
+// and resolving symbolic links where they exist).
+func sameDir(a, b string) bool {
+	norm := func(p string) string {
+		p = filepath.Clean(p)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	return norm(a) == norm(b)
 }

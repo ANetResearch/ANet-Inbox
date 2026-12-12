@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -224,7 +225,7 @@ func serve(lay paths.Layout) error {
 	}
 	c := core.New(st, nc, lay, cfg, ns.AID, logf)
 	c.Version = version
-	c.Writer = node.ForeignWriter() == ""
+	c.Writer = node.ForeignWriter(cfg.AnetDataDir) == ""
 
 	svcLn, err := listenUnix(lay.ServiceSocket())
 	if err != nil {
@@ -339,7 +340,7 @@ func install(lay paths.Layout, args []string) error {
 	if _, err := ensureToken(lay); err != nil {
 		return err
 	}
-	if w := node.ForeignWriter(); w != "" {
+	if w := node.ForeignWriter(cfg.AnetDataDir); w != "" {
 		// One writer per node: the Inbox hands its declarations to w, which
 		// merges them into config.json and restarts the node.
 		p, err := writeDropIn(lay)
@@ -409,6 +410,30 @@ func writeDropIn(lay paths.Layout) (string, error) {
 
 const launchLabel = "org.agentnetwork.anet-inbox"
 
+// serviceName is the login service of the Inbox in lay.Root: launchLabel for
+// the default directory (~/.anet-inbox), and launchLabel with a short hash of
+// the directory for any other, so that an Inbox installed elsewhere (a test,
+// a second Inbox) never replaces the default one's service.
+func serviceName(lay paths.Layout) string {
+	home, _ := os.UserHomeDir()
+	if sameDir(lay.Root, filepath.Join(home, ".anet-inbox")) {
+		return launchLabel
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(lay.Root)))
+	return launchLabel + "." + hex.EncodeToString(sum[:4])
+}
+
+func sameDir(a, b string) bool {
+	norm := func(p string) string {
+		p = filepath.Clean(p)
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	return norm(a) == norm(b)
+}
+
 // installService starts `anet-inbox serve` at login and now: a LaunchAgent
 // on macOS; on Linux a systemd user unit, which the user enables.
 func installService(lay paths.Layout) error {
@@ -420,9 +445,10 @@ func installService(lay paths.Layout) error {
 	home, _ := os.UserHomeDir()
 	// The scheduler finds claude, and the hooks find the Inbox, on this path.
 	pathEnv := strings.Join([]string{filepath.Join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}, ":")
+	label := serviceName(lay)
 	switch runtime.GOOS {
 	case "darwin":
-		plist := filepath.Join(home, "Library", "LaunchAgents", launchLabel+".plist")
+		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 		esc := func(s string) string {
 			return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 		}
@@ -430,7 +456,7 @@ func installService(lay paths.Layout) error {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>` + launchLabel + `</string>
+  <key>Label</key><string>` + label + `</string>
   <key>ProgramArguments</key><array><string>` + esc(exe) + `</string><string>serve</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>ANET_INBOX_DIR</key><string>` + esc(lay.Root) + `</string>
@@ -451,12 +477,16 @@ func installService(lay paths.Layout) error {
 		if err := paths.WriteFileAtomic(plist, []byte(body), 0o644); err != nil {
 			return err
 		}
-		if err := restartAgent(plist); err != nil {
+		if err := restartAgent(label, plist); err != nil {
 			return err
 		}
 		fmt.Printf("Started at login and now: %s\n", plist)
 	case "linux":
-		unit := filepath.Join(home, ".config", "systemd", "user", "anet-inbox.service")
+		unitName := "anet-inbox"
+		if label != launchLabel {
+			unitName = "anet-inbox-" + strings.TrimPrefix(label, launchLabel+".")
+		}
+		unit := filepath.Join(home, ".config", "systemd", "user", unitName+".service")
 		body := "[Unit]\nDescription=ANet Inbox\nAfter=network-online.target\n\n[Service]\nEnvironment=ANET_INBOX_DIR=" + lay.Root +
 			"\nEnvironment=PATH=" + pathEnv + "\nExecStart=" + exe + " serve\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
 		if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
@@ -465,7 +495,7 @@ func installService(lay paths.Layout) error {
 		if err := paths.WriteFileAtomic(unit, []byte(body), 0o644); err != nil {
 			return err
 		}
-		fmt.Printf("Wrote %s. Enable it with:\n  systemctl --user daemon-reload && systemctl --user enable --now anet-inbox\n", unit)
+		fmt.Printf("Wrote %s. Enable it with:\n  systemctl --user daemon-reload && systemctl --user enable --now %s\n", unit, unitName)
 		fmt.Println("On a server without a login session, also run once: loginctl enable-linger $USER")
 	default:
 		return fmt.Errorf("--service is not supported on %s", runtime.GOOS)
@@ -476,9 +506,9 @@ func installService(lay paths.Layout) error {
 // restartAgent loads the LaunchAgent at plist, replacing a running instance.
 // launchctl bootout returns before the old job is gone, and a bootstrap of
 // the same label fails (error 5) until it is: wait for it, then retry.
-func restartAgent(plist string) error {
+func restartAgent(label, plist string) error {
 	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	target := domain + "/" + launchLabel
+	target := domain + "/" + label
 	loaded := func() bool { return exec.Command("launchctl", "print", target).Run() == nil }
 	if loaded() {
 		exec.Command("launchctl", "bootout", target).Run()
@@ -497,16 +527,21 @@ func restartAgent(plist string) error {
 	return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
 }
 
-// removeService stops and removes what installService wrote.
-func removeService() {
+// removeService stops and removes what installService wrote for this Inbox.
+func removeService(lay paths.Layout) {
 	home, _ := os.UserHomeDir()
+	label := serviceName(lay)
 	switch runtime.GOOS {
 	case "darwin":
-		exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), launchLabel)).Run()
-		os.Remove(filepath.Join(home, "Library", "LaunchAgents", launchLabel+".plist"))
+		exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), label)).Run()
+		os.Remove(filepath.Join(home, "Library", "LaunchAgents", label+".plist"))
 	case "linux":
-		if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "anet-inbox.service")); err == nil {
-			fmt.Println("Disable the unit with: systemctl --user disable --now anet-inbox")
+		unitName := "anet-inbox"
+		if label != launchLabel {
+			unitName = "anet-inbox-" + strings.TrimPrefix(label, launchLabel+".")
+		}
+		if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", unitName+".service")); err == nil {
+			fmt.Printf("Disable the unit with: systemctl --user disable --now %s\n", unitName)
 		}
 	}
 }
@@ -523,8 +558,8 @@ func uninstall(lay paths.Layout, args []string) error {
 	if !confirm(*yes, "Withdraw the Inbox's capabilities from the node and restart it?") {
 		return errors.New("not changed")
 	}
-	removeService()
-	if w := node.ForeignWriter(); w != "" {
+	removeService(lay)
+	if w := node.ForeignWriter(cfg.AnetDataDir); w != "" {
 		os.Remove(filepath.Join(lay.Root, "service.d", "inbox.json"))
 		fmt.Printf("%s withdraws the Inbox's declarations within a few seconds.\n", w)
 		return nil

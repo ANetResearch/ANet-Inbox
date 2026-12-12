@@ -19,6 +19,13 @@ Quiet requests and spoken answers on cards.
   ``form`` and ``free``, the free text bounded by the card's text limit;
   a question with free text and fewer than two options now reaches such a
   card as a request instead of a notice.
+* ``install`` for an Inbox outside ``~/.anet-inbox`` (``ANET_INBOX_DIR``)
+  writes a login service of its own (``org.agentnetwork.anet-inbox.<hash>``;
+  on Linux ``anet-inbox-<hash>.service``), and an Inbox on a node outside
+  ``~/.anet`` declares its capabilities on that node itself. Before, such
+  an install replaced the default Inbox's login service, and on a Mac with
+  ANet Local it left its declarations to ANet Local, which writes only the
+  node in ``~/.anet``.
 
 0.3.0 (2026-12-12)
 ==================

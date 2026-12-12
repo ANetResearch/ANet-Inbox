@@ -2,6 +2,8 @@ package node
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -40,5 +42,24 @@ func TestParseResult(t *testing.T) {
 		if err := json.Unmarshal(task.Observed, &ack); err != nil || ack.ID != tc.id || ack.State != tc.state {
 			t.Errorf("%s: observed %s", name, task.Observed)
 		}
+	}
+}
+
+// ANet Local writes only the node in ~/.anet: an Inbox on a node elsewhere
+// declares its capabilities itself.
+func TestForeignWriterOnlyForTheDefaultNode(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := ForeignWriter(filepath.Join(home, ".anet")); got != "" {
+		t.Fatalf("without ANet Local: %q", got)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "Library", "Application Support", "ANetLocal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ForeignWriter(filepath.Join(home, ".anet")); got != "ANet Local" {
+		t.Fatalf("default node: %q", got)
+	}
+	if got := ForeignWriter(filepath.Join(home, "test-node")); got != "" {
+		t.Fatalf("another node: %q", got)
 	}
 }
