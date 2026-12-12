@@ -71,6 +71,29 @@ func TestQuestionReachesEachDeviceAsItCan(t *testing.T) {
 	}
 }
 
+// A card of firmware 0.6.0 (question.voice) receives a question with free
+// text as such and answers it with the transcript of what the owner said.
+func TestCardAnswersAQuestionByVoice(t *testing.T) {
+	c := newCore(t)
+	addDevice(t, c, cardAID, contract.DeviceCard, "Card", contract.FeatAsk, contract.FeatQuestionVoice)
+	a, err := c.CreateAsk(AskRequest{Form: contract.FormQuestion, Text: "Which branch?", Free: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := lastFor(t, c, cardAID, a.Msg.ID)
+	if !ok || m.Kind != contract.KindAsk || m.Ask.Form != contract.FormQuestion || m.Ask.Free != 191 || len(m.Ask.Options) != 1 {
+		t.Fatalf("card copy %+v %+v", m, m.Ask)
+	}
+	ack, _ := c.Receive(cardAID, answerMsg("ans-v", a.Msg.ID, contract.Answer{Text: "release slash zero point six", Scope: contract.ScopeOnce}), nil)
+	if ack.Accepted == nil || !*ack.Accepted {
+		t.Fatalf("ack %+v", ack)
+	}
+	rec, _, _ := c.st.Ask(a.Msg.ID)
+	if rec.State != "chosen" || rec.Choice != nil || rec.AnswerText != "release slash zero point six" || rec.Via != contract.ViaCard {
+		t.Fatalf("decided %+v", rec)
+	}
+}
+
 func TestSingleQuestionBecomesAChoice(t *testing.T) {
 	c := newCore(t)
 	group(t, c)

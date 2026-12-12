@@ -74,10 +74,15 @@ const (
 	FeatQuestion = "question" // answers the forms question and questions (free text, several questions)
 	FeatMulti    = "multi"    // answers the form multi (several options)
 	FeatPull     = "pull"     // fetches its messages with inbox.query/1 "sync"; the Inbox does not call it
+
+	// Cards (firmware 0.6.0), declared by the program that registers them.
+	FeatQuiet         = "quiet"          // shows a request marked quiet without an alert
+	FeatQuestionVoice = "question.voice" // answers the form question with free text spoken on the device
 )
 
 // DeviceFeatures are the features a device may declare.
-var DeviceFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatContext, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull}
+var DeviceFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatContext, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
+	FeatQuiet, FeatQuestionVoice}
 
 // Device kinds.
 const (

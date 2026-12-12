@@ -295,6 +295,19 @@ it did not declare:
     calls. The Inbox never calls such a device with a message; a phone of
     1.1 with ``pull`` may receive the wake described in :ref:`wake`.
 
+``quiet`` (cards)
+    Shows a request marked ``quiet`` without an alert: no sound, and the
+    screen stays as it is. A card without it would alert, so during quiet
+    hours with ``asks`` ``quiet`` it receives the request when the quiet
+    hours end instead (:doc:`routing`). Card firmware 0.6.0 and later.
+
+``question.voice`` (cards)
+    Answers the form ``question`` with free text that the owner speaks on
+    the device: the device receives such a question with ``form`` and
+    ``free`` (bounded by its text limit), and answers with ``answer.text``,
+    the transcript. Other question forms reach it as before. Card firmware
+    0.6.0 and later.
+
 Results and notices sent to cards are reduced to plain text: code fences,
 headings, emphasis and backquotes are removed, list items are joined with
 ``·``, and lines are joined with spaces.

@@ -2,6 +2,24 @@
 Release notes
 =============
 
+0.3.1 (2026-12-12)
+==================
+
+Quiet requests and spoken answers on cards.
+
+* Two card features (:doc:`topics/contract`, section *Features*), declared
+  by the program that registers a card for firmware 0.6.0 and later:
+  ``quiet`` (a request marked ``quiet`` is shown without an alert) and
+  ``question.voice`` (a question with free text is answered by speaking on
+  the card; the card sends the transcript as ``answer.text``).
+* During quiet hours with ``asks`` ``quiet``, a card without the feature
+  ``quiet`` receives the request when the quiet hours end, as with
+  ``hold``, instead of alerting at night.
+* A card with ``question.voice`` receives the form ``question`` with
+  ``form`` and ``free``, the free text bounded by the card's text limit;
+  a question with free text and fewer than two options now reaches such a
+  card as a request instead of a notice.
+
 0.3.0 (2026-12-12)
 ==================
 

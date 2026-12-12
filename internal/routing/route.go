@@ -9,6 +9,10 @@ import (
 type Device struct {
 	AID  string
 	Kind string // card, phone, desktop
+	// Alerts: the device alerts for a request even when it is marked quiet
+	// (a card whose firmware does not declare the feature quiet; firmware
+	// 0.6.0 and later does). Phones and desktops show it without an alert.
+	Alerts bool
 }
 
 // Event describes one message to route.
@@ -115,7 +119,14 @@ func (p Policy) Route(ev Event, d Device, now time.Time) Route {
 		if ev.Class == Decisions {
 			switch p.Quiet[d.Kind].Asks {
 			case Quietly:
-				r.Quiet = true
+				if !d.Alerts {
+					r.Quiet = true
+					break
+				}
+				// A device that would alert anyway keeps the request until
+				// the quiet hours end.
+				r.HoldUntil = end.Unix()
+				r.Rule += ", no quiet delivery"
 			case Deliver:
 			default:
 				r.HoldUntil = end.Unix()

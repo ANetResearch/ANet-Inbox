@@ -209,3 +209,31 @@ func TestAnswerable(t *testing.T) {
 		t.Fatalf("notice %+v", got)
 	}
 }
+
+// A card that answers by voice (firmware 0.6.0) receives a question with
+// free text as the form question with its free text bounded by its text,
+// and nothing else of the form; other forms are as before.
+func TestQuestionVoice(t *testing.T) {
+	card := Receiver{Kind: DeviceCard, Contract: "1.0", Features: []string{FeatAsk, FeatQuestionVoice}, Limits: DefaultLimits(DeviceCard)}
+	q := &Ask{Type: AskChoice, Form: FormQuestion, Expires: 2, Options: []string{"Skip"}, Deny: 0, Free: 2000, Src: "hook:claude", Default: ptrInt(0)}
+	m := Message{ID: "a-1", Kind: KindAsk, At: 1, Text: "Which branch?", Ask: q}
+	if !Answerable(m, card) {
+		t.Fatal("a card with question.voice answers a question in free text")
+	}
+	got, ok := Shape(m, card, TextsFor("en"))
+	if !ok || got.Kind != KindAsk || got.Ask.Form != FormQuestion || got.Ask.Free != 191 || got.Ask.Src != "" || got.Ask.Default != nil {
+		t.Fatalf("shaped %+v %+v", got, got.Ask)
+	}
+	// Without free text the question is a choice, as for any card.
+	m.Ask = &Ask{Type: AskChoice, Form: FormQuestion, Expires: 2, Options: []string{"main", "dev", "Skip"}, Deny: 2}
+	if got, ok := Shape(m, card, TextsFor("en")); !ok || got.Ask.Form != "" || got.Ask.Free != 0 {
+		t.Fatalf("choice %+v", got.Ask)
+	}
+	// An elicitation is not answered by voice.
+	m.Ask = &Ask{Type: AskChoice, Form: FormElicitation, Expires: 2, Options: []string{"Decline"}, Deny: 0, Free: 100}
+	if Answerable(m, card) {
+		t.Fatal("a card does not answer an elicitation in free text")
+	}
+}
+
+func ptrInt(i int) *int { return &i }

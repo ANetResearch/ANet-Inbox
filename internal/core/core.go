@@ -535,7 +535,7 @@ func (c *Core) answerable(m contract.Message, ev routing.Event, pol routing.Poli
 		if d.Kind == contract.DeviceRegistrar {
 			continue
 		}
-		r := pol.Route(ev, routing.Device{AID: d.AID, Kind: d.Kind}, at)
+		r := pol.Route(ev, routeDevice(d), at)
 		if !r.Send || (r.HoldUntil > 0 && r.HoldUntil >= m.Ask.Expires) {
 			continue
 		}

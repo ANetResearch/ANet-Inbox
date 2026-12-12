@@ -226,11 +226,22 @@ func TestQuietHoursHoldRequestsForCards(t *testing.T) {
 			t.Fatalf("the held request was not withdrawn: %+v", x)
 		}
 	}
-	// Owner choice: deliver quietly instead.
+	// Owner choice: deliver quietly instead. A card whose firmware does not
+	// declare quiet would alert: it keeps the request until the morning.
 	if _, err := c.PatchPolicy([]byte(`{"quiet": {"card": {"asks": "quiet"}}}`)); err != nil {
 		t.Fatal(err)
 	}
 	b, err := c.CreateAsk(AskRequest{Text: "Edit d.go", Risk: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range outbox(t, c, cardAID) {
+		if x.Msg.ID == b.Msg.ID && x.NextAt <= now() {
+			t.Fatalf("quiet request to a card without quiet %+v", x)
+		}
+	}
+	addDevice(t, c, cardAID, contract.DeviceCard, "Card", contract.FeatAsk, contract.FeatQuiet)
+	b, err = c.CreateAsk(AskRequest{Text: "Edit e.go", Risk: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

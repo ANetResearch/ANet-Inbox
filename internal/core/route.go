@@ -57,6 +57,11 @@ func receiver(d store.Device) contract.Receiver {
 	return contract.Receiver{Kind: d.Kind, Contract: d.Contract, Features: d.Features, Limits: limitsOf(d)}
 }
 
+// routeDevice is d as the routing policy sees it.
+func routeDevice(d store.Device) routing.Device {
+	return routing.Device{AID: d.AID, Kind: d.Kind, Alerts: d.Kind == contract.DeviceCard && !d.Has(contract.FeatQuiet)}
+}
+
 // spec says how deliver offers a message to the device group.
 type spec struct {
 	ev     routing.Event           // the routing event; Class "" offers the message without the policy (closes, read marks, digests, replies to one device)
@@ -89,7 +94,7 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 		}
 		r := routing.Route{Send: true, Pri: m.Priority()}
 		if sp.ev.Class != "" {
-			r = pol.Route(sp.ev, routing.Device{AID: d.AID, Kind: d.Kind}, at)
+			r = pol.Route(sp.ev, routeDevice(d), at)
 			if !r.Send {
 				continue
 			}

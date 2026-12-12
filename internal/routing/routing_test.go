@@ -170,6 +170,14 @@ func TestQuietHours(t *testing.T) {
 			t.Errorf("mode %s: %+v", mode, r)
 		}
 	}
+	// A card that would alert for a quiet request keeps it until the
+	// quiet hours end instead.
+	pq, _ := Patch(p, []byte(`{"quiet": {"card": {"asks": "quiet"}}}`))
+	loud := card
+	loud.Alerts = true
+	if r := pq.Route(Event{Class: Decisions, Pri: 2}, loud, night); r.Quiet || r.HoldUntil == 0 {
+		t.Errorf("quiet request to a card without quiet %+v", r)
+	}
 }
 
 func TestBudget(t *testing.T) {

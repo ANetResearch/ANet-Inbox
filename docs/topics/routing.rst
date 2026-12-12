@@ -161,7 +161,9 @@ midnight) and ``asks``:
 
 ``quiet``
     A request is delivered at once, marked ``quiet`` so that the device
-    shows it without an alert.
+    shows it without an alert. A card whose firmware does not declare the
+    feature ``quiet`` (firmware earlier than 0.6.0) would alert; it
+    receives the request when the quiet hours end, as with ``hold``.
 
 ``deliver``
     A request is delivered as at any other time.

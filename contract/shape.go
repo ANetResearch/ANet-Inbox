@@ -164,7 +164,8 @@ func shapeAsk(m Message, r Receiver) (Message, bool) {
 	if a.Type == AskContext && !r.Has(FeatContext) {
 		return Message{}, false
 	}
-	keep := false // r receives the 1.1 fields of the form
+	keep := false   // r receives the 1.1 fields of the form
+	spoken := false // r answers this question's free text by voice: form and free only
 	switch a.Form {
 	case FormMulti:
 		keep = r.Has(FeatMulti)
@@ -173,7 +174,8 @@ func shapeAsk(m Message, r Receiver) (Message, bool) {
 		}
 	case FormQuestion, FormElicitation:
 		keep = r.Has(FeatQuestion)
-		if !keep && len(a.Options) < 2 {
+		spoken = !keep && a.Form == FormQuestion && a.Free > 0 && r.Has(FeatQuestionVoice)
+		if !keep && !spoken && len(a.Options) < 2 {
 			return Message{}, false
 		}
 	case FormQuestions:
@@ -184,7 +186,13 @@ func shapeAsk(m Message, r Receiver) (Message, bool) {
 	case "", FormConfirm, FormPlan:
 		keep = AtLeast(r.Contract, "1.1")
 	}
-	if !keep {
+	switch {
+	case spoken:
+		a.Multi, a.Questions, a.Default, a.Src = nil, nil, nil, ""
+		if r.Limits.Text > 0 {
+			a.Free = min(a.Free, r.Limits.Text) // a card keeps at most its text
+		}
+	case !keep:
 		a.Form, a.Free, a.Multi, a.Questions, a.Default, a.Src = "", 0, nil, nil, nil, ""
 	}
 	if !Fits(&a, r.Limits) {
