@@ -56,6 +56,11 @@ func (c *Core) Query(caller string, q QueryArgs) (any, error) {
 		return nil, fail(contract.ReasonNotOwner, "only the owner's devices may query")
 	}
 	c.st.TouchDevice(caller)
+	return c.ownerQuery(d, q)
+}
+
+// ownerQuery answers a query of the owner's device d.
+func (c *Core) ownerQuery(d store.Device, q QueryArgs) (any, error) {
 	switch q.Op {
 	case "tasks":
 		return c.queryTasks(q)

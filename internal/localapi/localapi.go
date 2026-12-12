@@ -302,6 +302,22 @@ func Handler(c *core.Core) http.Handler {
 		reply(w, map[string]any{"ok": true})
 	})
 
+	// This Inbox's inbox.query/1 for the owner's application on this
+	// computer: the same operations and answers as through the node
+	// (sessions, session, transcript and entry of 1.2 among them).
+	mux.HandleFunc("POST /v1/query", func(w http.ResponseWriter, r *http.Request) {
+		var q contract.Query
+		if !decode(w, r, &q) {
+			return
+		}
+		out, err := c.LocalQuery(q)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, out)
+	})
+
 	// An upstream's inbox.query/1, for a desktop application that shows
 	// that Inbox's tasks.
 	mux.HandleFunc("POST /v1/upstreams/{aid}/query", func(w http.ResponseWriter, r *http.Request) {
@@ -327,9 +343,19 @@ func Handler(c *core.Core) http.Handler {
 // upstreamRoutes serve the mirror of the upstream Inboxes: their tasks and
 // each task's conversation, and the owner's actions on them.
 func upstreamRoutes(mux *http.ServeMux, c *core.Core) {
-	// Declare this Inbox to an upstream as a member of contract 1.1.
+	// Declare this Inbox to an upstream as a member. The body may name
+	// the features of contract 1.2 the owner's application reads through
+	// the query proxy: {"contract": "1.2", "features": ["session",
+	// "transcript", "resume"]}; without a body, those named before.
 	mux.HandleFunc("POST /v1/upstreams/{aid}/hello", func(w http.ResponseWriter, r *http.Request) {
-		out, err := c.HelloUpstream(r.Context(), r.PathValue("aid"))
+		var req struct {
+			Contract string   `json:"contract"`
+			Features []string `json:"features"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		out, err := c.HelloUpstream(r.Context(), r.PathValue("aid"), req.Features)
 		if err != nil {
 			fail(w, err)
 			return
@@ -380,11 +406,23 @@ func upstreamRoutes(mux *http.ServeMux, c *core.Core) {
 		reply(w, td)
 	})
 
+	// The owner's text to a task of an upstream; with resume (1.2), sent
+	// at once and answered with the upstream's decision (resumed, turn).
 	mux.HandleFunc("POST /v1/upstreams/{aid}/tasks/{id}/message", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Text string `json:"text"`
+			Text   string `json:"text"`
+			Resume bool   `json:"resume"`
 		}
 		if !decode(w, r, &req) {
+			return
+		}
+		if req.Resume {
+			out, err := c.ResumeUpstreamTask(r.Context(), r.PathValue("aid"), r.PathValue("id"), req.Text)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			reply(w, out)
 			return
 		}
 		id, err := c.SendToUpstreamTask(r.PathValue("aid"), r.PathValue("id"), req.Text)
@@ -560,11 +598,23 @@ func ownerRoutes(mux *http.ServeMux, c *core.Core) {
 		reply(w, td)
 	})
 
+	// The owner's text to a task; with resume (1.2), a text to a turn of
+	// an ended session resumes the session (resumed, turn).
 	mux.HandleFunc("POST /v1/tasks/{id}/message", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			Text string `json:"text"`
+			Text   string `json:"text"`
+			Resume bool   `json:"resume"`
 		}
 		if !decode(w, r, &req) {
+			return
+		}
+		if req.Resume {
+			out, err := c.ResumeTask(r.PathValue("id"), req.Text)
+			if err != nil {
+				fail(w, err)
+				return
+			}
+			reply(w, out)
 			return
 		}
 		id, state, err := c.SendToTask(r.PathValue("id"), req.Text)

@@ -658,7 +658,9 @@ func (c *Core) ResumeEnded(key string, err error) {
 		why = err.Error()
 	}
 	c.logf("resume %s: %s", key, why)
-	c.tell(p.from, p.thread, c.t("The session could not be continued: ", "未能继续该会话：")+contract.Clip(why, 300))
+	if p.from != c.self { // the owner's application here reads it in the log and the session's state
+		c.tell(p.from, p.thread, c.t("The session could not be continued: ", "未能继续该会话：")+contract.Clip(why, 300))
+	}
 }
 
 // toolKey keys a grant for the rest of a session: the tool, and for Bash a

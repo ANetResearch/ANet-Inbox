@@ -464,3 +464,20 @@ func TestDiff(t *testing.T) {
 		t.Errorf("large diff of %d bytes", len(d))
 	}
 }
+
+func TestDetailCutIsReported(t *testing.T) {
+	big := strings.Repeat("x\n", contract.MaxDetailBytes)
+	in, _ := json.Marshal(map[string]any{"file_path": "/w/a.txt", "old_string": "a\n", "new_string": big})
+	line, _ := json.Marshal(map[string]any{"type": "assistant", "uuid": "d1", "timestamp": "2026-12-12T10:00:00Z",
+		"message": map[string]any{"id": "m", "content": []any{map[string]any{"type": "tool_use", "id": "toolu_d", "name": "Edit", "input": json.RawMessage(in)}}}})
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	os.WriteFile(path, append(line, '\n'), 0o600)
+	m := newMem()
+	indexAll(t, path, m, store.IndexState{})
+	f, _ := os.Open(path)
+	defer f.Close()
+	d, ok := Detail(f, m.list()[0], Options{Cwd: "/w"}, false)
+	if !ok || !d.InputCut || !d.DiffCut || !d.Cut || len(d.Input) > contract.MaxDetailBytes || len(d.Diff) > contract.MaxDetailBytes {
+		t.Fatalf("cut %v %v %v %d %d", d.Cut, d.InputCut, d.DiffCut, len(d.Input), len(d.Diff))
+	}
+}

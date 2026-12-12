@@ -167,16 +167,24 @@ func (c *Core) JoinUpstream(ctx context.Context, text string) (store.Upstream, e
 	return u, nil
 }
 
-// HelloUpstream declares this Inbox to an upstream as a desktop of contract
-// 1.1 with MemberFeatures (inbox.query/1 hello), for a membership made by
-// a program that registered it as contract 1.0. It returns the upstream's
-// answer.
-func (c *Core) HelloUpstream(ctx context.Context, aid string) (json.RawMessage, error) {
-	if _, ok, err := c.st.Upstream(aid); err != nil || !ok {
+// HelloUpstream declares this Inbox to an upstream as a desktop of this
+// Inbox's contract with MemberFeatures (inbox.query/1 hello), for a
+// membership made by a program that registered it as contract 1.0. The
+// features of 1.2 that the owner's application on this computer reads
+// through the query proxy (session, transcript, resume) are added when it
+// asks for them (features; nil keeps those asked for before). It returns
+// the upstream's answer.
+func (c *Core) HelloUpstream(ctx context.Context, aid string, features []string) (json.RawMessage, error) {
+	u, ok, err := c.st.Upstream(aid)
+	if err != nil || !ok {
 		return nil, fail(contract.ReasonUnknown, "no Inbox %s among this machine's upstreams", aid)
 	}
+	feats := MemberFeatures
+	if !u.Peer {
+		feats = c.memberFeatures(aid, features)
+	}
 	lim := contract.DefaultLimits(contract.DeviceDesktop)
-	return c.call(ctx, aid, contract.CapQuery, contract.Query{Op: "hello", Contract: contract.Version, Features: MemberFeatures, Limits: &lim})
+	return c.call(ctx, aid, contract.CapQuery, contract.Query{Op: "hello", Contract: contract.Version, Features: feats, Limits: &lim})
 }
 
 // fromUpstream takes a message from an upstream Inbox.
@@ -582,7 +590,7 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 // an upstream: those that read. hello and sync concern this machine's own
 // membership and are made by the Inbox itself (HelloUpstream; the
 // upstream calls this machine with its messages).
-var ProxyOps = []string{"tasks", "task", "pending", "agents", "messages", "get", "devices"}
+var ProxyOps = []string{"tasks", "task", "pending", "agents", "messages", "get", "devices", "sessions", "session", "transcript", "entry"}
 
 // QueryUpstream asks an Inbox whose device group this machine belongs to
 // (inbox.query/1), for a desktop application that shows that Inbox's
@@ -598,7 +606,13 @@ func (c *Core) QueryUpstream(ctx context.Context, aid string, q contract.Query) 
 	if !slices.Contains(ProxyOps, q.Op) {
 		return nil, fail("bad_op", "the proxy passes the operations %s", strings.Join(ProxyOps, ", "))
 	}
-	return c.call(ctx, aid, contract.CapQuery, q)
+	out, err := c.call(ctx, aid, contract.CapQuery, q)
+	switch q.Op {
+	case "sessions", "session", "transcript", "entry":
+		// The upstream's own codes: transcript_off, unknown_session, ...
+		return out, refusal(err)
+	}
+	return out, err
 }
 
 // call makes a capability call to another node through this node and waits

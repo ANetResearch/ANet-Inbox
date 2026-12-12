@@ -198,6 +198,7 @@ func Detail(f io.ReaderAt, e store.IndexEntry, o Options, output bool) (contract
 			}
 		}
 	}
+	d.Cut = d.Cut || d.InputCut || d.DiffCut || d.OutputCut
 	return d, true
 }
 
