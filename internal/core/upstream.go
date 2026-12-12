@@ -90,7 +90,8 @@ func (c *Core) RemoveUpstream(aid string) error {
 }
 
 // needsPeer reports whether an AID is still on the allow list for the
-// Inbox's own sake: a device of the group, or an upstream.
+// Inbox's own sake: a device of the group, an upstream, or a collaborator
+// with a grant in force.
 func (c *Core) needsPeer(aid string) bool {
 	if _, ok, _ := c.st.Device(aid); ok {
 		return true
@@ -98,7 +99,7 @@ func (c *Core) needsPeer(aid string) bool {
 	if _, ok, _ := c.st.Upstream(aid); ok {
 		return true
 	}
-	return false
+	return len(c.peers(aid)) > 0
 }
 
 // Upstreams lists the upstream Inboxes.
@@ -547,9 +548,14 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 	}
 	if failed != "" {
 		// Not delivered: the request is open again here, so that the owner
-		// can answer once more (or on another device).
+		// can answer once more (or on another device), unless the upstream
+		// refused this machine as a caller (a grant that ended).
 		v, _ := json.Marshal(map[string]string{"error": failed})
-		c.st.SetRemote(d.Device, d.Ref, "waiting", string(v))
+		state := "waiting"
+		if strings.Contains(failed, contract.ReasonNotOwner) {
+			state = "refused"
+		}
+		c.st.SetRemote(d.Device, d.Ref, state, string(v))
 		c.bumpPanel()
 		return
 	}

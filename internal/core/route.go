@@ -151,6 +151,7 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 		}
 		n++
 	}
+	n += c.deliverPeers(m, sp, pol)
 	c.kickOutbox()
 	return n, nil
 }

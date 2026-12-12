@@ -74,7 +74,11 @@ Usage:
                                    change it, for example quiet.card.on=false,
                                    classes.card.progress=true, card_budget.alerting=10
   anet-inbox routing reset         restore the defaults
-  anet-inbox grants [--all]        the owner's grants (allow for a task or a time)
+  anet-inbox grants [--all]        the owner's grants: scope grants (allow for a task or a
+                                   time) and collaborator grants
+  anet-inbox grants add AID --label L --thread T [--thread T]... --may view,answer,message,submit
+                        [--days N]   let another person's Inbox work with these threads
+                                   (low risk at most, 1 to 30 days, 7 by default)
   anet-inbox grants revoke ID
 
   anet-inbox upstreams             the Inboxes this computer belongs to as a desktop
@@ -926,7 +930,7 @@ func routingPatch(pairs []string) ([]byte, error) {
 	return json.Marshal(root)
 }
 
-// grantsCmd lists or revokes the owner's grants.
+// grantsCmd lists, adds (collaborators) or revokes the owner's grants.
 func grantsCmd(lay paths.Layout, args []string) error {
 	cl := client(lay)
 	if len(args) >= 1 && args[0] == "revoke" {
@@ -934,6 +938,32 @@ func grantsCmd(lay paths.Layout, args []string) error {
 			return errors.New("usage: anet-inbox grants revoke ID")
 		}
 		return cl.Do(ctx(), "POST", "/v1/grants/revoke", map[string]string{"id": args[1]}, nil)
+	}
+	if len(args) >= 1 && args[0] == "add" {
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			return errors.New("usage: anet-inbox grants add AID --label L --thread T [--thread T]... --may view,answer,message,submit [--days N]")
+		}
+		fs := flag.NewFlagSet("add", flag.ExitOnError)
+		label := fs.String("label", "", "the collaborator's name as the owner's devices show it")
+		var threads multi
+		fs.Var(&threads, "thread", "a thread the collaborator may work with (repeat for several)")
+		may := fs.String("may", "view", "view, answer, message, submit (comma separated)")
+		days := fs.Int("days", core.PeerDefaultDay, "days until the grant ends (1–30)")
+		yes := fs.Bool("yes", false, "do not ask for confirmation")
+		fs.Parse(args[2:])
+		req := core.PeerGrantRequest{AID: args[1], Label: *label, Threads: threads, May: strings.Split(*may, ","), Days: *days}
+		fmt.Printf("Grant %q (%s) for %d days, on the threads %s: %s; requests of low risk at most, for this once.\n",
+			req.Label, req.AID, req.Days, strings.Join(req.Threads, ", "), strings.Join(req.May, ", "))
+		fmt.Println("The node's allow list gains this AID until the grant ends or is revoked.")
+		if !confirm(*yes, "Create the grant?") {
+			return errors.New("not created")
+		}
+		var g store.Grant
+		if err := cl.Do(ctx(), "POST", "/v1/grants", req, &g); err != nil {
+			return err
+		}
+		fmt.Printf("Created %s, until %s. Revoke it with: anet-inbox grants revoke %s\n", g.ID, time.Unix(g.Until, 0).Format("2006-01-02 15:04"), g.ID)
+		return nil
 	}
 	fs := flag.NewFlagSet("grants", flag.ExitOnError)
 	all := fs.Bool("all", false, "include grants that have ended")
@@ -949,13 +979,18 @@ func grantsCmd(lay paths.Layout, args []string) error {
 		return err
 	}
 	for _, g := range r.Grants {
-		until := "for task " + g.TaskID
-		if g.Scope == contract.ScopeTimed {
-			until = "until " + time.Unix(g.Until, 0).Format("2006-01-02 15:04")
-		}
 		state := ""
 		if g.Revoked > 0 {
 			state = "  (revoked)"
+		}
+		if g.Kind == "peer" {
+			fmt.Printf("%-22s %-8s risk <= %d  until %-16s %s: %s on %s  %s%s\n", g.ID, "peer", g.MaxRisk, time.Unix(g.Until, 0).Format("2006-01-02 15:04"),
+				g.Label, strings.Join(g.May, ","), strings.Join(g.Threads, ","), g.AID, state)
+			continue
+		}
+		until := "for task " + g.TaskID
+		if g.Scope == contract.ScopeTimed {
+			until = "until " + time.Unix(g.Until, 0).Format("2006-01-02 15:04")
 		}
 		fmt.Printf("%-22s %-8s risk <= %d  %-22s %-24s by %s%s\n", g.ID, g.Category, g.MaxRisk, until, g.Thread, g.ByName, state)
 	}

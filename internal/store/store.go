@@ -133,6 +133,14 @@ CREATE TABLE remote_task (
   PRIMARY KEY (inbox, id));
 CREATE INDEX remote_task_updated ON remote_task(updated);
 `,
+	// 3: collaborator grants. Whether the Inbox put a collaborator on the
+	// node's allow list, an index to find a caller's grants, and the mark of
+	// a message to a task that came from a collaborator.
+	`
+ALTER TABLE grants ADD COLUMN allowed_by_us INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX grants_peer ON grants(kind, aid, revoked, until);
+ALTER TABLE task_input ADD COLUMN peer INTEGER NOT NULL DEFAULT 0;
+`,
 }
 
 // SchemaVersion is the schema version this package writes.
@@ -661,12 +669,14 @@ type TaskFilter struct {
 	State       string // open, ended, all
 	Since       int64  // updated at or after
 	Limit       int
-	Provisional bool // include provisional tasks
+	Provisional bool     // include provisional tasks
+	Threads     []string // only these threads (nil: every thread)
 }
 
 // Tasks returns tasks, the most recently updated first.
 func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
 	where := `updated >= ?`
+	args := []any{f.Since}
 	switch f.State {
 	case "ended":
 		where += ` AND state IN ('done','failed','cancelled')`
@@ -677,11 +687,20 @@ func (s *Store) Tasks(f TaskFilter) ([]Task, error) {
 	if !f.Provisional {
 		where += ` AND visible=1`
 	}
+	if f.Threads != nil {
+		if len(f.Threads) == 0 {
+			return nil, nil
+		}
+		where += ` AND thread IN (?` + strings.Repeat(",?", len(f.Threads)-1) + `)`
+		for _, t := range f.Threads {
+			args = append(args, t)
+		}
+	}
 	limit := f.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	return s.tasks(where+` ORDER BY updated DESC, rowid DESC LIMIT ?`, f.Since, limit)
+	return s.tasks(where+` ORDER BY updated DESC, rowid DESC LIMIT ?`, append(args, limit)...)
 }
 
 func (s *Store) tasks(where string, args ...any) ([]Task, error) {
@@ -762,7 +781,8 @@ func (s *Store) AddTaskInput(taskID, msgID, text string) error {
 	return s.AddInput(Input{TaskID: taskID, MsgID: msgID, Text: text})
 }
 
-// Input is a message the owner sent to a task.
+// Input is a message the owner sent to a task, or (Peer) a collaborator
+// whose grant lets them write to the task's thread.
 type Input struct {
 	TaskID   string `json:"task_id"`
 	MsgID    string `json:"id"`
@@ -771,12 +791,13 @@ type Input struct {
 	FromAID  string `json:"from_aid,omitempty"`
 	FromName string `json:"from,omitempty"`
 	Taken    bool   `json:"taken"`
+	Peer     bool   `json:"peer,omitempty"` // from a collaborator, not from the owner
 }
 
 // AddInput records a message for a task; a repeated one is ignored.
 func (s *Store) AddInput(in Input) error {
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO task_input (task_id, msg_id, text, at, from_aid, from_name) VALUES (?,?,?,?,?,?)`,
-		in.TaskID, in.MsgID, in.Text, Now(), in.FromAID, in.FromName)
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO task_input (task_id, msg_id, text, at, from_aid, from_name, peer) VALUES (?,?,?,?,?,?,?)`,
+		in.TaskID, in.MsgID, in.Text, Now(), in.FromAID, in.FromName, b2i(in.Peer))
 	return err
 }
 
@@ -798,7 +819,7 @@ func (s *Store) TakeInputs(taskID string) ([]Input, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE task_id=? AND taken=0 ORDER BY at, rowid`, taskID)
+	rows, err := tx.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken, peer FROM task_input WHERE task_id=? AND taken=0 ORDER BY at, rowid`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -823,7 +844,7 @@ func (s *Store) TakeSessionInputs(source, ref string) ([]Input, error) {
 	}
 	defer tx.Rollback()
 	const of = `task_id IN (SELECT id FROM task WHERE source=? AND source_ref=? AND source_ref<>'') AND taken=0`
-	rows, err := tx.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE `+of+` ORDER BY at, rowid`, source, ref)
+	rows, err := tx.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken, peer FROM task_input WHERE `+of+` ORDER BY at, rowid`, source, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -850,7 +871,7 @@ func (s *Store) UntakenInputs(taskID string) (int, error) {
 
 // Inputs returns every message for a task, oldest first.
 func (s *Store) Inputs(taskID string) ([]Input, error) {
-	rows, err := s.db.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken FROM task_input WHERE task_id=? ORDER BY at, rowid`, taskID)
+	rows, err := s.db.Query(`SELECT task_id, msg_id, text, at, from_aid, from_name, taken, peer FROM task_input WHERE task_id=? ORDER BY at, rowid`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -869,11 +890,11 @@ func scanInputs(rows *sql.Rows) ([]Input, error) {
 	var out []Input
 	for rows.Next() {
 		var in Input
-		var taken int
-		if err := rows.Scan(&in.TaskID, &in.MsgID, &in.Text, &in.At, &in.FromAID, &in.FromName, &taken); err != nil {
+		var taken, peer int
+		if err := rows.Scan(&in.TaskID, &in.MsgID, &in.Text, &in.At, &in.FromAID, &in.FromName, &taken, &peer); err != nil {
 			return nil, err
 		}
-		in.Taken = taken != 0
+		in.Taken, in.Peer = taken != 0, peer != 0
 		out = append(out, in)
 	}
 	return out, rows.Err()
@@ -1192,17 +1213,25 @@ type Grant struct {
 	May      []string `json:"may,omitempty"`
 	Created  int64    `json:"created"`
 	Revoked  int64    `json:"revoked,omitempty"`
+	// AllowedByUs: the Inbox put the peer on the node's allow list for this
+	// grant, and takes it off when no grant needs it any more.
+	AllowedByUs bool `json:"allowed_by_us,omitempty"`
 }
 
-const grantCols = `id, kind, scope, task_id, thread, category, max_risk, until, ask_id, by_aid, by_name, aid, label, threads, may, created, revoked`
+// InForce reports whether a grant is in force at now.
+func (g Grant) InForce(now int64) bool { return g.Revoked == 0 && (g.Until == 0 || g.Until > now) }
+
+const grantCols = `id, kind, scope, task_id, thread, category, max_risk, until, ask_id, by_aid, by_name, aid, label, threads, may, created, revoked, allowed_by_us`
 
 func scanGrant(r scanner) (Grant, error) {
 	var g Grant
 	var threads, may string
+	var allowed int
 	err := r.Scan(&g.ID, &g.Kind, &g.Scope, &g.TaskID, &g.Thread, &g.Category, &g.MaxRisk, &g.Until, &g.AskID, &g.ByAID, &g.ByName,
-		&g.AID, &g.Label, &threads, &may, &g.Created, &g.Revoked)
+		&g.AID, &g.Label, &threads, &may, &g.Created, &g.Revoked, &allowed)
 	json.Unmarshal([]byte(threads), &g.Threads)
 	json.Unmarshal([]byte(may), &g.May)
+	g.AllowedByUs = allowed != 0
 	return g, err
 }
 
@@ -1218,9 +1247,63 @@ func (s *Store) PutGrant(g Grant) error {
 	if g.Created == 0 {
 		g.Created = Now()
 	}
-	_, err := s.db.Exec(`INSERT INTO grants (`+grantCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO grants (`+grantCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		g.ID, g.Kind, g.Scope, g.TaskID, g.Thread, g.Category, g.MaxRisk, g.Until, g.AskID, g.ByAID, g.ByName,
-		g.AID, g.Label, string(threads), string(may), g.Created, g.Revoked)
+		g.AID, g.Label, string(threads), string(may), g.Created, g.Revoked, b2i(g.AllowedByUs))
+	return err
+}
+
+func (s *Store) grants(q string, args ...any) ([]Grant, error) {
+	rows, err := s.db.Query(`SELECT `+grantCols+` FROM grants WHERE `+q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Grant
+	for rows.Next() {
+		g, err := scanGrant(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// PeerGrants returns the collaborator grants in force at now: of one AID,
+// or of every AID when aid is empty.
+func (s *Store) PeerGrants(aid string, now int64) ([]Grant, error) {
+	if aid == "" {
+		return s.grants(`kind='peer' AND revoked=0 AND until>? ORDER BY created, rowid`, now)
+	}
+	return s.grants(`kind='peer' AND aid=? AND revoked=0 AND until>? ORDER BY created, rowid`, aid, now)
+}
+
+// Grant returns a grant.
+func (s *Store) Grant(id string) (Grant, bool, error) {
+	gs, err := s.grants(`id=?`, id)
+	if err != nil || len(gs) == 0 {
+		return Grant{}, false, err
+	}
+	return gs[0], true, nil
+}
+
+// EndedPeerGrants returns the collaborator grants that are no longer in
+// force and whose peer the Inbox put on the node's allow list.
+func (s *Store) EndedPeerGrants(now int64) ([]Grant, error) {
+	return s.grants(`kind='peer' AND allowed_by_us=1 AND (revoked>0 OR until<=?)`, now)
+}
+
+// ReleasePeer records that the Inbox took an AID off the node's allow list
+// (or no longer needs to).
+func (s *Store) ReleasePeer(aid string) error {
+	_, err := s.db.Exec(`UPDATE grants SET allowed_by_us=0 WHERE kind='peer' AND aid=?`, aid)
+	return err
+}
+
+// CancelDeliveriesTo withdraws what waits to be sent to an AID.
+func (s *Store) CancelDeliveriesTo(aid string) error {
+	_, err := s.db.Exec(`UPDATE outbox SET state='cancelled' WHERE device=? AND state IN ('pending','sent')`, aid)
 	return err
 }
 

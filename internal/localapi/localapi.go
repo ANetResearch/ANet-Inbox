@@ -629,6 +629,20 @@ func ownerRoutes(mux *http.ServeMux, c *core.Core) {
 		reply(w, map[string]any{"grants": gs})
 	})
 
+	// A collaborator grant: made only here, on this computer.
+	mux.HandleFunc("POST /v1/grants", func(w http.ResponseWriter, r *http.Request) {
+		var req core.PeerGrantRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		g, err := c.GrantPeer(req)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, g)
+	})
+
 	mux.HandleFunc("POST /v1/grants/revoke", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID string `json:"id"`

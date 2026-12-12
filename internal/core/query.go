@@ -47,6 +47,11 @@ func (c *Core) Query(caller string, q QueryArgs) (any, error) {
 		c.st.TouchDevice(caller)
 		return c.hello(d, q)
 	}
+	if !owner {
+		if ps := c.peers(caller); len(ps) == 1 && len(ps[0].threads(MayView)) > 0 {
+			return c.peerQuery(ps[0], q)
+		}
+	}
 	if !owner || d.Kind == contract.DeviceRegistrar {
 		return nil, fail(contract.ReasonNotOwner, "only the owner's devices may query")
 	}

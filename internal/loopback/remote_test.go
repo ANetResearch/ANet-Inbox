@@ -234,6 +234,133 @@ func TestRemote(t *testing.T) {
 		return slices.ContainsFunc(ts, func(x store.Task) bool { return x.Thread == "sched:build" && x.Origin == "Mac" })
 	})
 
+	// R's owner ends L's membership; later L works with R as a
+	// collaborator: R's owner grants it a thread (made on R, never by a
+	// call), and L marks R as another person's Inbox.
+	if err := R.RemoveDevice(localAID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := node.New(remote.node.dir).Allowed(localAID); ok {
+		t.Fatal("L stayed on R's allow list after its membership ended")
+	}
+	g, err := R.GrantPeer(core.PeerGrantRequest{AID: localAID, Label: "Alice", Threads: []string{"claude:anet-card"},
+		May: []string{core.MayView, core.MayAnswer, core.MayMessage}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := node.New(remote.node.dir).Allowed(localAID); !ok {
+		t.Fatal("the collaborator is not on R's allow list")
+	}
+	if err := L.AddUpstream(remoteAID, "Server", true); err != nil {
+		t.Fatal(err)
+	}
+	t3, _, _ := R.StartTask(core.TaskRequest{Thread: "claude:anet-card", Agent: "Claude Code", App: "claude-code", Title: "Review the parser", SourceRef: "session-3"})
+	low, err := R.CreateAsk(core.AskRequest{Text: "Read parser.go", Risk: 0, Category: "read", TaskID: t3.ID, Thread: t3.Thread, Source: "hook:claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	medium, err := R.CreateAsk(core.AskRequest{Text: "Write parser.go", Risk: 1, Category: "write", TaskID: t3.ID, Thread: t3.Thread, Source: "hook:claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the collaborator mirrors the task and both requests", func() bool {
+		_, ok1, _ := L.Store().Remote(remoteAID, low.Msg.ID)
+		_, ok2, _ := L.Store().Remote(remoteAID, medium.Msg.ID)
+		ts, _ := L.UpstreamTasks(remoteAID, "open", 0, 0)
+		return ok1 && ok2 && slices.ContainsFunc(ts, func(x core.MirrorTask) bool { return x.ID == t3.ID && x.Peer })
+	})
+	// Low risk: allowed by the collaborator, once.
+	if _, err := L.AnswerFromPanel(core.PanelAnswer{ID: low.Msg.ID, Inbox: remoteAID, Choice: ptrInt(0)}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "R allows the low-risk request under the grant", func() bool {
+		a, _, _ := R.Store().Ask(low.Msg.ID)
+		r, _, _ := L.Store().Remote(remoteAID, low.Msg.ID)
+		return a.State == "allowed" && a.ByName == "Alice" && a.Grant == g.ID && a.Scope == contract.ScopeOnce && r.State == "answered"
+	})
+	// Medium risk: L may send it, R refuses it; the request stays open
+	// for the owner's devices, and L shows why.
+	if _, err := L.AnswerFromPanel(core.PanelAnswer{ID: medium.Msg.ID, Inbox: remoteAID, Choice: ptrInt(0)}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "R refuses the medium-risk allow", func() bool {
+		r, _, _ := L.Store().Remote(remoteAID, medium.Msg.ID)
+		return r.State == "waiting" && strings.Contains(r.Verdict, contract.ReasonNeedsHold)
+	})
+	if a, _, _ := R.Store().Ask(medium.Msg.ID); a.State != "waiting" {
+		t.Fatalf("the medium-risk request %+v", a)
+	}
+	// The collaborator's message reaches the agent, marked as such.
+	if _, err := L.SendToUpstreamTask(remoteAID, t3.ID, "Check the error path too."); err != nil {
+		t.Fatal(err)
+	}
+	in, err = R.WaitInbound(ctx, t3.ID, 5*time.Second)
+	if err != nil || len(in.Inputs) != 1 || !in.Inputs[0].Peer || in.Inputs[0].FromName != "Alice" ||
+		!strings.HasPrefix(core.InputText(in.Inputs[0]), "Message from Alice, a collaborator, not the owner.") {
+		t.Fatalf("the collaborator's message at R %+v %v", in, err)
+	}
+	// The collaborator reads only its thread through the proxy.
+	raw, err = L.QueryUpstream(ctx, remoteAID, contract.Query{Op: "tasks", State: "all"})
+	if err != nil || !bytes.Contains(raw, []byte(t3.ID)) {
+		t.Fatalf("collaborator tasks %s %v", raw, err)
+	}
+	if _, err := L.QueryUpstream(ctx, remoteAID, contract.Query{Op: "devices"}); errCode(err) != "refused" {
+		t.Fatalf("devices for a collaborator: %v", err)
+	}
+
+	// Expiry: a grant that ends in a few seconds; an answer after it is
+	// refused, and the request stays open at R.
+	if err := R.RevokeGrant(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	short, err := R.GrantPeer(core.PeerGrantRequest{AID: localAID, Label: "Alice", Threads: []string{"claude:anet-card"},
+		May: []string{core.MayAnswer}, Until: time.Now().Unix() + 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	late, _ := R.CreateAsk(core.AskRequest{Text: "Read lexer.go", Risk: 0, Category: "read", TaskID: t3.ID, Thread: t3.Thread, TTL: 600})
+	eventually(t, "the collaborator receives the request", func() bool {
+		_, ok, _ := L.Store().Remote(remoteAID, late.Msg.ID)
+		return ok
+	})
+	time.Sleep(time.Until(time.Unix(short.Until, 0)) + 1100*time.Millisecond)
+	if _, err := L.AnswerFromPanel(core.PanelAnswer{ID: late.Msg.ID, Inbox: remoteAID, Choice: ptrInt(0)}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "R refuses the answer after the grant expired", func() bool {
+		r, _, _ := L.Store().Remote(remoteAID, late.Msg.ID)
+		return r.State == "refused" && strings.Contains(r.Verdict, contract.ReasonNotOwner)
+	})
+	if a, _, _ := R.Store().Ask(late.Msg.ID); a.State != "waiting" {
+		t.Fatalf("decided after expiry %+v", a)
+	}
+	// Revocation: the same with a grant revoked on R.
+	g4, err := R.GrantPeer(core.PeerGrantRequest{AID: localAID, Label: "Alice", Threads: []string{"claude:anet-card"}, May: []string{core.MayAnswer}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, _ := R.CreateAsk(core.AskRequest{Text: "Read main.go", Risk: 0, Category: "read", TaskID: t3.ID, Thread: t3.Thread})
+	eventually(t, "the collaborator receives the request", func() bool {
+		_, ok, _ := L.Store().Remote(remoteAID, last.Msg.ID)
+		return ok
+	})
+	if err := R.RevokeGrant(g4.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := node.New(remote.node.dir).Allowed(localAID); ok {
+		t.Fatal("the collaborator stayed on R's allow list after revocation")
+	}
+	if _, err := L.AnswerFromPanel(core.PanelAnswer{ID: last.Msg.ID, Inbox: remoteAID, Choice: ptrInt(0)}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "R refuses the answer after the grant was revoked", func() bool {
+		r, _, _ := L.Store().Remote(remoteAID, last.Msg.ID)
+		return r.State == "refused"
+	})
+	if a, _, _ := R.Store().Ask(last.Msg.ID); a.State != "waiting" {
+		t.Fatalf("decided after revocation %+v", a)
+	}
+
 	// What the card received from either Inbox is contract 1.0.
 	for _, b := range n.bodies(cardAID) {
 		for _, k := range keys11 {

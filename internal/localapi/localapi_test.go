@@ -228,3 +228,19 @@ func TestUpstreamRoutes(t *testing.T) {
 		t.Fatalf("after remove %d %v", code, out)
 	}
 }
+
+func TestGrantRoutes(t *testing.T) {
+	srv, _ := server(t)
+	peer := "bafyrei" + strings.Repeat("p", 52)
+	for body, want := range map[string]string{
+		`{"aid":"` + peer + `","label":"Alice","threads":["claude:x"],"may":["answer"],"max_risk":1}`: "bad_grant",
+		`{"aid":"` + peer + `","label":"Alice","threads":["claude:x"],"may":["view"],"days":45}`:      "bad_grant",
+		`{"aid":"` + cardAID + `","label":"Card","threads":["claude:x"],"may":["view"]}`:              "bad_grant",
+		// A valid grant needs the node, to put the collaborator on its allow list.
+		`{"aid":"` + peer + `","label":"Alice","threads":["claude:x"],"may":["view"]}`: "node_unavailable",
+	} {
+		if code, out := do(t, srv, "POST", "/v1/grants", body); code != 422 || out["error"] != want {
+			t.Errorf("%s: %d %v, want %s", body, code, out, want)
+		}
+	}
+}

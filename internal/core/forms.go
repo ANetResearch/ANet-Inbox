@@ -135,6 +135,9 @@ func (c *Core) RevokeGrant(id string) error {
 		return fail(contract.ReasonUnknown, "no grant %s in force", id)
 	}
 	c.st.Audit(id, "grant_revoked", nil)
+	if g, ok, _ := c.st.Grant(id); ok && g.Kind == "peer" {
+		c.releasePeers()
+	}
 	return nil
 }
 

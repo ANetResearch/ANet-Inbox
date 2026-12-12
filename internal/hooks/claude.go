@@ -220,6 +220,10 @@ func ownerText(ins []store.Input) string {
 		if i > 0 {
 			b.WriteString("\n")
 		}
+		if in.Peer {
+			b.WriteString(core.InputText(in))
+			continue
+		}
 		from := in.FromName
 		if from == "" {
 			from = "ANet Inbox"

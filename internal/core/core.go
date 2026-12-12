@@ -631,12 +631,19 @@ func boolp(b bool) *bool { return &b }
 // answer arbitrates an answer from an owner device. The first valid answer
 // to reach the Inbox decides; device clocks play no part.
 func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
-	ack := contract.Ack{ID: m.ID, State: "delivered", Accepted: boolp(false)}
 	if d.Kind == contract.DeviceRegistrar {
 		// A registrar only registers others; it never decides a request.
-		ack.Reason = contract.ReasonNotOwner
-		return ack
+		return contract.Ack{ID: m.ID, State: "delivered", Accepted: boolp(false), Reason: contract.ReasonNotOwner}
 	}
+	lim := limitsOf(d)
+	return c.arbitrate(d, contract.Surface{MaxRisk: lim.MaxRisk, Details: lim.Detail > 0}, m, "")
+}
+
+// arbitrate decides a request with an answer from d, which may allow what
+// surface s allows; grant names the collaborator grant that lets d answer
+// ("" for the owner's devices).
+func (c *Core) arbitrate(d store.Device, s contract.Surface, m contract.Message, grant string) contract.Ack {
+	ack := contract.Ack{ID: m.ID, State: "delivered", Accepted: boolp(false)}
 	a, ok, err := c.st.Ask(m.ReplyTo)
 	if err != nil || !ok {
 		ack.Reason = contract.ReasonUnknown
@@ -656,12 +663,11 @@ func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 		ack.Reason = contract.ReasonExpired
 		return ack
 	}
-	lim := limitsOf(d)
-	v, reason := contract.Judge(ask, m.Answer, contract.Surface{MaxRisk: lim.MaxRisk, Details: lim.Detail > 0}, now())
+	v, reason := contract.Judge(ask, m.Answer, s, now())
 	if reason != "" {
 		ack.Reason = reason
-		if reason == contract.ReasonNeedsHold || reason == contract.ReasonRemoteSurface {
-			c.st.Audit(a.Msg.ID, "answer_refused", map[string]any{"by": d.AID, "reason": reason, "risk": ask.Risk, "max_risk": lim.MaxRisk, "via": m.Answer.Via})
+		if reason == contract.ReasonNeedsHold || reason == contract.ReasonRemoteSurface || grant != "" {
+			c.st.Audit(a.Msg.ID, "answer_refused", map[string]any{"by": d.AID, "reason": reason, "risk": ask.Risk, "max_risk": s.MaxRisk, "via": m.Answer.Via, "grant": grant})
 		}
 		return ack
 	}
@@ -670,7 +676,7 @@ func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 		via = contract.ViaCard
 	}
 	dec, won, err := c.st.DecideAsk(a.Msg.ID, store.Decision{State: v.State, Choice: v.Choice, Scope: v.Scope, Until: v.Until,
-		ByAID: d.AID, ByName: d.Name, Text: v.Text, Choices: v.Choices, Values: v.Values, Via: via})
+		ByAID: d.AID, ByName: d.Name, Text: v.Text, Choices: v.Choices, Values: v.Values, Via: via, Grant: grant})
 	if err != nil {
 		ack.Reason = "internal"
 		return ack
@@ -684,7 +690,7 @@ func (c *Core) answer(d store.Device, m contract.Message) contract.Ack {
 		dec = a2
 	}
 	c.putGrant(dec, d)
-	c.st.Audit(a.Msg.ID, "ask_decided", map[string]any{"by": d.AID, "state": state, "choice": choice, "choices": v.Choices, "scope": scope, "via": via})
+	c.st.Audit(a.Msg.ID, "ask_decided", map[string]any{"by": d.AID, "state": state, "choice": choice, "choices": v.Choices, "scope": scope, "via": via, "grant": grant})
 	c.logf("ask %s %s by %s", a.Msg.ID, state, d.Name)
 	c.closeAsk(dec, contract.CloseAnswered, d.Name, choice)
 	ack.Accepted = boolp(true)
@@ -721,6 +727,9 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 		return contract.Ack{}, err
 	}
 	if !owner {
+		if ps := c.peers(caller); len(ps) == 1 {
+			return c.fromPeer(caller, ps[0], m, files)
+		}
 		return c.fromFriend(caller, m)
 	}
 	c.st.TouchDevice(caller)
@@ -958,8 +967,16 @@ func (c *Core) Started(t store.Task, agent string) {
 	c.announce(t, "others")
 }
 
-// TaskInput returns follow-up messages the owner sent to a running task.
-func (c *Core) TaskInput(id string) ([]string, error) { return c.st.TakeTaskInput(id) }
+// TaskInput returns follow-up messages the owner (or a collaborator, so
+// marked) sent to a running task.
+func (c *Core) TaskInput(id string) ([]string, error) {
+	ins, err := c.st.TakeInputs(id)
+	var texts []string
+	for _, in := range ins {
+		texts = append(texts, InputText(in))
+	}
+	return texts, err
+}
 
 // Progress reports the state of a task (contract 1.0): a milestone while
 // running, waiting when the state is waiting.
@@ -1089,6 +1106,8 @@ func (c *Core) Run(ctx context.Context) {
 	defer poll.Stop()
 	prune := time.NewTimer(time.Minute)
 	defer prune.Stop()
+	release := time.NewTicker(time.Minute)
+	defer release.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -1106,6 +1125,8 @@ func (c *Core) Run(ctx context.Context) {
 		case <-prune.C:
 			c.Prune()
 			prune.Reset(time.Hour)
+		case <-release.C:
+			c.releasePeers()
 		}
 	}
 }
@@ -1222,6 +1243,10 @@ const closeGrace = 600
 const waveWait = 3 * time.Second
 
 func (c *Core) sendOne(ctx context.Context, d store.Delivery) {
+	if !c.receiver(d.Device) {
+		c.st.Retry(d.Seq, 0, "no longer a device, upstream or collaborator", true)
+		return
+	}
 	if d.Kind == contract.KindAsk || d.Kind == contract.KindClose {
 		a, ok, _ := c.st.Ask(d.Ref)
 		if ok && d.Kind == contract.KindAsk && a.State != "waiting" {
@@ -1257,6 +1282,12 @@ func (c *Core) sendOne(ctx context.Context, d store.Delivery) {
 	if task.Terminal() {
 		c.settle(d, task)
 	}
+}
+
+// receiver reports whether the Inbox still sends to an AID: a device of
+// the group, an upstream, or a collaborator with a grant in force.
+func (c *Core) receiver(aid string) bool {
+	return c.needsPeer(aid)
 }
 
 func (c *Core) pollSent(ctx context.Context) {

@@ -389,6 +389,10 @@ func (s *server) call(name string, args map[string]any) (string, error) {
 		}
 		var b strings.Builder
 		for _, m := range in.Inputs {
+			if m.Peer {
+				b.WriteString(core.InputText(m) + "\n")
+				continue
+			}
 			from := m.FromName
 			if from == "" {
 				from = "the owner"
