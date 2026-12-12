@@ -12,10 +12,12 @@ agents need no shared network and no open ports.
 
 ## Features
 
-- **Contract 1.1.** One capability, `message.send/1`, carries text, notices,
+- **Contract 1.2.** One capability, `message.send/1`, carries text, notices,
   voice messages, tasks, requests for decisions, answers, progress and
-  results between every device and every Inbox. Devices of contract 1.0
-  receive exactly what 1.0 defines.
+  results between every device and every Inbox; `inbox.query/1` lists the
+  agents' sessions and, where the owner allows it, their compact
+  transcripts. Devices of contract 1.0 and 1.1 receive exactly what their
+  version defines.
 - **Routing policy.** The owner decides which device receives what, when
   and how often: switches per device class, device, agent and application,
   quiet hours, a card budget, coalesced progress; secrets are masked before
@@ -57,8 +59,8 @@ binary for the current user without sudo after showing its plan and
 verifying the checksum. Download it, check it, read it, then run it:
 
 ```sh
-curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/install.sh
-curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/SHA256SUMS
+curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.2/install.sh
+curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.2/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sh install.sh
 ```
@@ -90,7 +92,7 @@ sphinx-build -b html docs docs/_build/html
 
 | Path | Contents |
 | --- | --- |
-| `contract/` | Contract 1.1: types, validation, shaping and fitting for each receiver, arbitration, pairing; test vectors and JSON Schema |
+| `contract/` | Contract 1.2: types, validation, shaping and fitting for each receiver, arbitration, pairing; test vectors and JSON Schema |
 | `internal/core` | Requests, arbitration, tasks, the delivery queue, queries, upstream Inboxes and the panel |
 | `internal/routing` | The owner's routing policy, quiet hours and the card budget |
 | `internal/redact` | Masking of secrets |

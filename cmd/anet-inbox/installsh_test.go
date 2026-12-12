@@ -73,8 +73,8 @@ func TestInstallScript(t *testing.T) {
 			t.Fatalf("%v %s", r.ok, r.out)
 		}
 		for _, want := range []string{
-			"download https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/SHA256SUMS",
-			"download https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/" + asset,
+			"download https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.2/SHA256SUMS",
+			"download https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.2/" + asset,
 			"install " + filepath.Join(r.home, ".local/bin/anet-inbox") + " (mode 0755)",
 			"write " + filepath.Join(r.home, ".config/systemd/user/anet-inbox.service") + " (mode 0644)",
 			"does not use sudo",

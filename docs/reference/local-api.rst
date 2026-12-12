@@ -29,7 +29,9 @@ answer.
        ``multi``, ``questions``, ``default``, ``app``, ``present``,
        ``source_ref`` (the session: the request joins its open turn) and
        ``idle_s`` (seconds since the last input at the session's terminal,
-       for the decision whether the owner is away)) and waits up to
+       for the decision whether the owner is away); in 1.2 ``tool`` and
+       ``command`` (the tool and, for Bash, the exact command, so that an
+       answer may allow them for the rest of the session)) and waits up to
        ``wait`` seconds for the outcome. A request routed only while the
        owner is away is refused with ``owner_present``.
    * - ``GET /v1/ask?id=ID&wait=S``
@@ -72,13 +74,23 @@ answer.
      - Joins another Inbox of the owner's with its pairing text:
        ``{"text"}``. Returns the upstream.
    * - ``POST /v1/upstreams/{aid}/hello``
-     - Declares this Inbox to an upstream as a desktop of contract 1.1;
-       returns the upstream's answer.
+     - Declares this Inbox to an upstream as a desktop of this Inbox's
+       contract; returns the upstream's answer. An optional body
+       ``{"contract": "1.2", "features": [...]}`` adds the features of 1.2
+       that the owner's application reads through the query proxy
+       (``session``, ``transcript``, ``resume``; others are ignored) to the
+       features the Inbox declares as a member. They are kept: a later
+       call without a body declares them again. They are never declared to
+       another person's Inbox.
    * - ``POST /v1/upstreams/{aid}/query``
      - Passes an ``inbox.query/1`` call (``tasks``, ``task``, ``pending``,
-       ``agents``, ``messages``, ``get``, ``devices``) to an upstream and
-       returns its answer (at most 20 seconds); other operations are
-       refused with ``bad_op``.
+       ``agents``, ``messages``, ``get``, ``devices``, and in 1.2
+       ``sessions``, ``session``, ``transcript``, ``entry``) to an upstream
+       and returns its answer (at most 20 seconds); other operations are
+       refused with ``bad_op``. A refusal of a query of 1.2 by the upstream
+       carries the upstream's code (``transcript_off``,
+       ``unknown_session``, ``bad_op`` while this Inbox has not declared the
+       feature, and so on).
    * - ``GET /v1/upstreams/tasks?state=S&since=T&limit=N``,
        ``GET /v1/upstreams/{aid}/tasks?...``
      - Mirrored tasks of every upstream, or of one: ``tasks``, newest
@@ -96,13 +108,21 @@ answer.
        ``received``, ``updated``), oldest first. With ``refresh=1`` the
        task is read from the upstream first.
    * - ``POST /v1/upstreams/{aid}/tasks/{id}/message``
-     - The owner's text to an upstream's task: ``{"text"}``.
+     - The owner's text to an upstream's task: ``{"text"}``. With
+       ``"resume": true`` (1.2) the text resumes the upstream's session
+       (:ref:`resume`): it is sent at once and the answer waits for the
+       upstream's decision (at most 20 seconds): ``id``, ``state``
+       ``sent``, ``task`` (``accepted``, or ``input`` when a turn of the
+       session was still open), ``resumed`` and ``turn``, the new turn's id.
+       Refusals carry the upstream's code: ``resume_off``,
+       ``session_busy``, ``unknown_session``, ``no_agent``.
    * - ``POST /v1/upstreams/{aid}/tasks/{id}/cancel``
      - Asks an upstream to cancel a task.
    * - ``POST /v1/upstreams/{aid}/tasks``
      - Gives an upstream a new task: ``{"thread", "text"}`` (``thread``
-       empty: the upstream's default). The three calls above return
-       ``id`` and ``state`` ``sent``; the outcome appears in the mirror.
+       empty: the upstream's default). The three calls above (the text
+       without ``resume``) return ``id`` and ``state`` ``sent``; the
+       outcome appears in the mirror.
 
 The outcome of a request has ``state`` (``waiting``, ``allowed``,
 ``denied``, ``chosen``, ``expired``, ``cancelled``), ``expires``, and for a
@@ -149,7 +169,9 @@ See :doc:`../topics/tasks`.
        ``agent``, ``app``, ``title``, ``text``, ``headless``, ``deliver``
        (with ``start`` and ``stop``: take the owner's messages), ``plan``
        (``replace``, ``items`` of ``id``, ``subject``, ``active``,
-       ``status``) and ``idle_s``. Returns ``task``, ``state``,
+       ``status``) and ``idle_s``; in 1.2 ``transcript``, ``cwd``,
+       ``prompt_id`` (with ``start``) and ``activity`` (with
+       ``deliver``). Returns ``task``, ``state``,
        ``provisional`` and ``inbound``, the owner's messages taken.
    * - ``POST /v1/presence``
      - The owner is, or is no longer, at this computer: ``present``,
@@ -172,7 +194,24 @@ The owner's tasks, policy and grants
      - One task with its messages, requests and the owner's texts.
    * - ``POST /v1/tasks/{id}/message``
      - The owner's text to a task: ``{"text"}``. Returns ``id`` and
-       ``task`` (``input``, or ``accepted`` for a follow-up task).
+       ``task`` (``input``, or ``accepted`` for a follow-up task). With
+       ``"resume": true`` (1.2), a text to a turn of an ended session
+       resumes the session (:ref:`resume`) and the answer adds ``resumed``
+       and ``turn``, the new turn's id (absent when the turn did not start
+       within ten seconds); a turn of the session still open takes the
+       text as any text. Refusals: ``resume_off``, ``session_busy``,
+       ``unknown_session``, ``no_agent``.
+   * - ``POST /v1/query``
+     - This Inbox's ``inbox.query/1`` for the owner's application on this
+       computer: the body is the query (:ref:`query`), the answer is the
+       one a device receives through the node, and refusals carry the same
+       codes. ``sync`` is not offered. The application counts as a desktop
+       named after the Inbox; until it declares otherwise with ``hello``
+       (``{"op": "hello", "contract": "1.2", "features": [...]}``, kept
+       across restarts) it counts as a device of this Inbox's contract with
+       every feature. The owner's switches of the class ``desktop``
+       (:doc:`../topics/routing`), or of a device override for the Inbox's
+       own AID, decide what it may read.
    * - ``POST /v1/tasks/{id}/followup``
      - Starts the owner's messages held for an ended turn as a new task of
        the same thread. Returns ``id``; ``task_open`` while the task is

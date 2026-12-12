@@ -94,6 +94,9 @@ Within these switches the Inbox applies fixed rules that keep a card quiet:
   least ``long_task_s`` seconds (default 120); otherwise the result is
   silent;
 * a failed task is urgent, a cancelled one silent;
+* the result of a turn of an interactive session does not alert phones
+  while the owner is at the session's terminal (``away_after_s``); it
+  reaches them silently;
 * the owner's own texts are never copied to cards, and reach only devices
   with the feature ``task``.
 
@@ -239,6 +242,70 @@ Other switches
      - 90
      - Days it keeps the audit trail and ended grants; 0 keeps them.
 
+.. _session-switches:
+
+Sessions, prompts, transcripts and resumption
+=============================================
+
+Five switches decide what the owner's devices of contract 1.2 may see of
+the agents' sessions and do with them (:ref:`sessions`). Each is set for
+the Inbox, for a class (``classes.<class>.<key>``) or for one device
+(``devices.<AID>.<key>``); a device's setting wins over its class, a
+class's over the Inbox's, and ``null`` restores the default.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 26 14 60
+
+   * - Key
+     - Default
+     - Meaning
+   * - ``sessions``
+     - ``true``
+     - Devices with the feature ``session`` may list sessions and their
+       turns (queries ``sessions`` and ``session``); off, they are refused
+       with ``sessions_off``.
+   * - ``prompts``
+     - ``true``
+     - The masked prompt of a turn (at most 1000 bytes) travels in the
+       task object and in the session queries. Cards never receive it.
+   * - ``transcripts``
+     - ``off``
+     - ``compact``: the queries ``transcript`` and ``entry`` are answered
+       (compact entries read from the agent's own transcript at request
+       time); ``off``: refused with ``transcript_off``. Cards never
+       receive transcripts.
+   * - ``transcripts_tool_output``
+     - ``false``
+     - The query ``entry`` includes a tool call's output (masked, at most
+       16 KiB). Only while ``transcripts`` is ``compact``.
+   * - ``resume``
+     - ``false``
+     - A ``text`` with ``resume`` starts a run of the agent without a
+       terminal that continues an ended session (:ref:`resume`); off, it
+       is refused with ``resume_off``. Never for cards.
+
+To read the transcripts of one Inbox on the owner's phones and desktops,
+and to resume its sessions from them:
+
+.. code-block:: sh
+
+   anet-inbox policy set transcripts compact
+   anet-inbox policy set resume true
+   anet-inbox policy                       # the switches for each device
+
+``--class phone`` or ``--device NAME`` limits a setting to a class or one
+device. The owner's application on the Inbox's own computer (the local
+interface) follows the class ``desktop``.
+
+A transcript is the agent's own record of the session, read from its file
+when a device asks for it, masked on the way out; the Inbox keeps only an
+index of where each entry is. A transcript holds the owner's conversation
+with the agent, including what tools read and printed: turn ``transcripts``
+on only for the Inboxes whose conversations the owner wants on their
+devices, and ``transcripts_tool_output`` only where tool output may leave
+the computer.
+
 .. _phone-wake:
 
 Waking phones
@@ -292,6 +359,7 @@ Changing the policy
    anet-inbox routing set classes.card.progress=true quiet.card.from=23:00
    anet-inbox routing set 'agents=[{"thread":"claude:*","questions":"always"},{"thread":"*"}]'
    anet-inbox routing reset                        # the defaults
+   anet-inbox policy set transcripts compact --class desktop
 
 The local interface offers the same: ``GET /v1/routing`` and ``POST
 /v1/routing`` with a JSON merge patch (objects merge, ``null`` restores a

@@ -77,8 +77,11 @@ An agent's hooks report the turns of an interactive session with ``POST
     The owner submitted a prompt. Its first line that is not markup is the
     title. Each turn is a provisional task: it reaches the devices only
     when it runs long enough, asks, reports a milestone or speaks
-    (:doc:`routing`). A short exchange at the computer leaves no trace on
-    the devices.
+    (:doc:`routing`). A short exchange at the computer does not alert the
+    devices; the session queries of contract 1.2 still list it
+    (:ref:`sessions`). The turn gets its number in the session, its origin
+    and the masked prompt (``title`` carries the prompt, ``prompt_id`` the
+    agent's id of it).
 
 ``stop``, ``fail``
     The agent has answered, or the model service failed; ``text`` is the
@@ -96,7 +99,8 @@ An agent's hooks report the turns of an interactive session with ``POST
 ``deliver``
     Takes the owner's messages to the session's turns. ``start`` and
     ``stop`` take them too with ``deliver``; a ``stop`` that takes any
-    leaves the turn open, since the agent goes on with them.
+    leaves the turn open, since the agent goes on with them. ``activity``
+    (``Name: label``) records the tool the agent ran last.
 
 ``plan``
     The agent's own plan changed (``plan.items``: ``id``, ``subject``,
@@ -109,6 +113,10 @@ An agent's hooks report the turns of an interactive session with ``POST
     The agent needs the owner at the computer: a task already shown is
     marked *waiting*; otherwise an urgent notice is sent while the owner is
     away.
+
+Every event may carry ``transcript`` (the agent's transcript file) and
+``cwd`` (the session's working directory); the Inbox records the session
+under its key (:ref:`task-object`).
 
 A request that names the session (``source_ref``) belongs to the session's
 open turn. A run bound to a task (``task_id``, the scheduler's runs) keeps

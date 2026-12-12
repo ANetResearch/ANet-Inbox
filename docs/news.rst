@@ -2,6 +2,45 @@
 Release notes
 =============
 
+0.3.2 (unreleased)
+==================
+
+Contract 1.2: sessions, prompts, compact transcripts and resumption.
+
+* Contract 1.2 (:doc:`topics/contract`) extends 1.1 additively; devices
+  of 1.0 and 1.1 receive what they received before. A device of 1.2
+  declares the features ``session``, ``transcript`` and ``resume`` with
+  ``hello``; the version in effect is the lower of the device's and the
+  Inbox's (vectors in ``contract/vectors/hello.json``).
+* The task object of a turn carries ``session`` (an opaque key), ``turn``,
+  ``origin`` (``owner`` or ``system``) and ``prompt``, the owner's masked
+  prompt of at most 1000 bytes. A background task's notification that
+  Claude Code injects as a prompt is a turn of origin ``system`` titled
+  with its summary, no longer a turn titled with the notification's text.
+* Queries ``sessions``, ``session``, ``transcript`` and ``entry``
+  (:ref:`sessions`): every session with its turns, including those too
+  short to be shown; compact transcripts read from Claude Code's own file
+  at request time and masked, the Inbox keeping only an index; one entry
+  in full, with a diff for file edits.
+* Resumption (:ref:`resume`): a text with ``resume`` to a turn of an ended
+  session runs ``claude -p --resume`` in the session's directory; the
+  acknowledgement carries ``resumed`` and ``task_id``.
+* The answer scope ``session`` allows the same tool (for Bash, the same
+  command) for the rest of a session, at most at medium risk. The owner's
+  note on a denial reaches Claude.
+* The result of a turn alerts phones only while the owner is away from the
+  terminal.
+* Routing switches ``sessions``, ``prompts`` (on), ``transcripts``,
+  ``transcripts_tool_output`` and ``resume`` (off), per Inbox, class and
+  device (:ref:`session-switches`), and ``anet-inbox policy``.
+* The local interface: ``POST /v1/query`` answers the owner's application
+  on this computer as the node answers a device; the query proxy passes
+  the session queries; ``hello`` to an upstream declares the features of
+  1.2 the application asks for; a text with ``resume`` is answered with
+  ``resumed`` and ``turn`` (:doc:`reference/local-api`).
+* The hooks read ``transcript_path`` and ``prompt_id``; ``PostToolUse``
+  records the session's latest activity.
+
 0.3.1 (2026-12-12)
 ==================
 

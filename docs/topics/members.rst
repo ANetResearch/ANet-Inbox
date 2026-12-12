@@ -28,7 +28,7 @@ shows on the server:
 The command (``POST /v1/upstreams/join``) puts the server's node on this
 node's allow list, calls the server's ``inbox.pair/1`` with the proof of the
 code (the code itself never travels), naming this computer as a desktop of
-contract 1.1 with the features ``ask``, ``result``, ``status``, ``task``,
+contract 1.2 with the features ``ask``, ``result``, ``status``, ``task``,
 ``question`` and ``multi``, and records the server as an upstream. From then
 on the server calls this computer's ``message.send/1`` with its messages.
 
@@ -37,8 +37,12 @@ On a Mac with ANet Local, pasting the server's pairing text into ANet Local
 contract 1.0, then records the upstream (``POST /v1/upstreams``) and edits
 the allow list itself. ``anet-inbox upstreams hello AID`` (``POST
 /v1/upstreams/{aid}/hello``) then declares the Mac's Inbox to the server as
-a desktop of contract 1.1 with the features above, so that the forms and
-task objects of 1.1 reach it.
+a desktop of contract 1.2 with the features above, so that the forms and
+task objects of 1.1 reach it. A body ``{"features": ["session",
+"transcript", "resume"]}`` adds the features of 1.2, with which the owner's
+application on the Mac reads the server's sessions and transcripts through
+the query proxy and resumes its sessions (:doc:`../reference/local-api`);
+they are kept for later declarations.
 
 Elsewhere, the same takes two steps: on the server,
 ``anet-inbox devices add AID --kind desktop --features ask,result,status``

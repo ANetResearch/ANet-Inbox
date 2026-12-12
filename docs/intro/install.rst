@@ -21,8 +21,8 @@ downloaded, checked, read and run, not piped into a shell:
 
 .. code-block:: sh
 
-   curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/install.sh
-   curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/SHA256SUMS
+   curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.2/install.sh
+   curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.2/SHA256SUMS
    sha256sum --check --ignore-missing SHA256SUMS      # on macOS: grep ' install.sh$' SHA256SUMS | shasum -a 256 -c
    less install.sh
    sh install.sh
@@ -96,7 +96,7 @@ Building
    install -m 0755 anet-inbox ~/.local/bin/
 
 ``make build`` does the same into ``bin/``, ``make check`` runs the vet
-checks, the tests and the race detector, and ``make dist VERSION=0.3.1``
+checks, the tests and the race detector, and ``make dist VERSION=0.3.2``
 builds the three release binaries with ``SHA256SUMS`` into ``dist/``;
 ``make npm`` packs the npm package there. The release workflow runs these
 for a version tag and attaches the files to a draft release, which a

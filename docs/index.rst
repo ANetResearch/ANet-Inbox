@@ -56,8 +56,9 @@ Basic concepts
    topics/collaborators
 
 :doc:`topics/contract`
-    Contract 1.1: the capability calls and message kinds that every device
-    and Inbox exchange, and how each receiver's version is respected.
+    Contract 1.2: the capability calls and message kinds that every device
+    and Inbox exchange, the session queries, and how each receiver's
+    version is respected.
 
 :doc:`topics/devices`
     The owner's device group, pairing, versions, features and per-device

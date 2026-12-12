@@ -68,7 +68,8 @@ Features
 
 A device declares the features it handles (``ask``, ``result``, ``status``,
 ``read``, ``context``, ``voice``, in contract 1.1 ``task``, ``question``,
-``multi`` and ``pull``, and for cards ``quiet`` and ``question.voice``).
+``multi`` and ``pull``, in contract 1.2 ``session``, ``transcript`` and
+``resume``, and for cards ``quiet`` and ``question.voice``).
 The Inbox adapts every message to them; see :doc:`contract`, section
 *Features*. The program that registers a card (ANet Local, or ``anet-inbox
 devices add``) declares the features of its firmware: ``ask`` for firmware

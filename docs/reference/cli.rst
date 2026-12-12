@@ -124,6 +124,26 @@ Routing
 ``anet-inbox routing reset``
     Restores the defaults.
 
+``anet-inbox policy``
+    Prints the session switches of contract 1.2 (``sessions``,
+    ``prompts``, ``transcripts``, ``transcripts_tool_output``, ``resume``)
+    for the Inbox and as they apply to each device
+    (:ref:`session-switches`).
+
+``anet-inbox policy set KEY VALUE [--class card|phone|desktop | --device NAME]``
+    Sets one session switch for the Inbox, a class of devices or one
+    device (by name or AID). ``VALUE`` is ``true`` or ``false``; for
+    ``transcripts`` it is ``off`` or ``compact``. ``null`` restores the
+    default. ``transcripts.tool_output`` is accepted for
+    ``transcripts_tool_output``. Examples::
+
+       anet-inbox policy set transcripts compact
+       anet-inbox policy set resume true --device iPhone
+       anet-inbox policy set prompts false --class desktop
+
+    The same changes can be made with ``anet-inbox routing set``, for
+    example ``routing set classes.phone.resume=true``.
+
 ``anet-inbox grants [--all]``
     Lists the grants in force (all with ``--all``): scope grants and
     collaborator grants.
@@ -155,7 +175,8 @@ See :doc:`../topics/members`.
     Leaves an upstream and deletes its mirror.
 
 ``anet-inbox upstreams hello AID``
-    Declares this Inbox to an upstream as a desktop of contract 1.1.
+    Declares this Inbox to an upstream as a desktop of its contract (1.2),
+    with the features of 1.2 that the owner's application asked for before.
 
 ``anet-inbox upstreams tasks [AID] [--state open|ended|all] [--refresh]``
     Mirrored tasks; ``--refresh`` reads the upstream's list first.

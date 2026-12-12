@@ -129,7 +129,8 @@ The hooks
    * - ``PostToolUse``
      - ``*``
      - messages
-     - The owner's messages are given with the tool's result.
+     - The owner's messages are given with the tool's result; the tool
+       becomes the session's latest activity.
 
 The hooks that wait for an answer have a timeout one minute above the life
 of an interactive request (``ask_ttl_s``, default 300 s); while they wait,
@@ -138,6 +139,19 @@ Inbox)*. A waiting hook that is ended by a signal withdraws its request
 from the devices, and the end of a session withdraws the session's open
 requests. Every hook gives no output when the Inbox is not running, so that
 Claude Code behaves as without it.
+
+What the hooks read
+-------------------
+
+From every hook input the hooks read ``session_id`` (the session), ``cwd``
+(its working directory and thread), ``transcript_path`` (the session's
+transcript file) and, with ``UserPromptSubmit``, ``prompt`` (at most
+16 KiB of it) and ``prompt_id``; further, per event, the tool's name and
+input, Claude's last message, the notification's type and the error of the
+model service. The Inbox keeps, on this computer only, the session id and
+the transcript path (to read the transcript and to resume the session; the
+devices see only the session key), the masked prompt of each turn (at most
+1000 bytes) and the latest activity.
 
 Decisions
 =========
@@ -154,7 +168,11 @@ Permission requests
    * - Allowed
      - The tool runs.
    * - Denied
-     - The tool does not run; Claude receives the reason.
+     - The tool does not run; Claude receives the reason: *The owner
+       denied this on <device>.*, followed by *Note from the owner:
+       <note>* when the answer carries the owner's note (at most 500
+       bytes). The note is the ``message`` of the hook's decision; for
+       ``PreToolUse`` hooks it is the ``permissionDecisionReason``.
    * - Expired, or no device can answer
      - Interactive session: no decision, so Claude Code shows its own
        prompt in the terminal. Headless session: denied.
@@ -167,6 +185,12 @@ delete, overwrite history, send data out of the machine, change permissions
 or touch credentials are high risk and can be approved on a phone or
 computer only. The request's details hold the tool input and the working
 directory, with secrets masked (:doc:`routing`).
+
+A request of at most medium risk also offers the scope ``session`` to the
+devices of contract 1.2: allowed for the session, the same tool is allowed
+without asking for the rest of the session, and for Bash only the exact
+same command. The grant ends with the session (``SessionEnd``) and is
+listed by ``anet-inbox grants``.
 
 Questions
 ---------
@@ -210,6 +234,8 @@ Claude Code 2.1.339 disables ``AskUserQuestion`` and ``ExitPlanMode`` in
 headless runs (``claude -p``); a headless agent asks with the MCP tool
 ``ask``.
 
+.. _claude-presence:
+
 Presence
 ========
 
@@ -236,7 +262,23 @@ A turn starts when the owner submits a prompt; its title is the first line
 of the prompt, with secrets masked. A turn is a provisional task: it
 reaches the devices only when it runs longer than ``visible_after_s``
 (default 120 s), asks a decision, or reaches a milestone. A short exchange
-at the computer leaves no trace on the devices.
+at the computer does not alert the devices; devices of contract 1.2 still
+find it among the session's turns (:ref:`sessions`).
+
+Each turn has a number in its session and an origin. A prompt that Claude
+Code's harness injected, such as the ``<task-notification>`` of a
+background task that finished, is a turn of origin ``system``: its title is
+the notification's summary, or *Background task finished*, and its text is
+not kept. Other prompts are of origin ``owner``; their masked text, at most
+1000 bytes, travels to the devices as the routing policy's switch
+``prompts`` allows (:ref:`session-switches`).
+
+The latest tool Claude ran (``PostToolUse``, profile ``messages``) is the
+session's activity, ``Name: label`` (for Bash the command's description or
+its first line, for file tools the path relative to the working directory,
+for searches the pattern, for web fetches the host), masked, at most 120
+bytes. Devices see it in the session queries while a turn is open, and as
+a progress step where the agent rule asks for every step.
 
 Milestones come from the agent's own plan, never from single tool calls:
 when an item of the plan is in progress (``TaskUpdate``, or ``TodoWrite``
@@ -244,7 +286,9 @@ in earlier versions), the devices receive its subject and its place,
 ``2/5``. The routing policy coalesces them per device class.
 
 The turn ends with ``Stop``: its result is Claude's last message, at most
-1500 bytes. ``StopFailure`` fails it with the error of the model service.
+1500 bytes; it alerts phones only while the owner is away from the
+terminal (:ref:`presence <claude-presence>`). ``StopFailure`` fails it with
+the error of the model service.
 A turn that was interrupted and never stopped ends silently when Claude
 Code reports that it waits for a prompt, if it was not yet shown; a turn
 already shown ends with the next ``Stop``. When the session ends, an open
@@ -292,6 +336,63 @@ registration (``mcp``: the configuration file, ``registered``, the command,
 ``current``); Claude Code's path and version (``claude``, or null); and
 whether the Inbox is running (``inbox_running``).
 
+Transcripts
+===========
+
+When the owner's switch ``transcripts`` is ``compact`` for a device
+(:ref:`session-switches`), the device may read a session as compact
+entries (:ref:`sessions`). The Inbox reads them from Claude Code's own
+transcript, the file at ``transcript_path``, when the device asks; it keeps
+an index of where each entry's records are in the file, never their
+content. The mapping, written for Claude Code 2.1.339:
+
+* the owner's prompts are entries ``user``; text that the harness injected
+  (task notifications, system reminders, command output, compaction
+  summaries) is an entry ``event`` with a short label, never its text;
+* the text blocks of one assistant message, written as several records,
+  are one entry ``agent``; thinking is left out;
+* each tool call is one entry ``tool`` with a label as for the activity
+  and the state its result gave it: ``done``, ``error``, or ``denied``
+  when the owner or a permission rule rejected it; the result's content is
+  shown only in the query ``entry``, and only with the switch
+  ``transcripts_tool_output``;
+* records of subagents written into the session's file are marked ``sub``;
+  the separate files Claude Code writes for subagents are not read;
+* a record written twice counts once; a file that Claude Code rewrites is
+  read again and its entries keep their numbers;
+* the entries follow the turns by the prompt's id (``promptId``), or by
+  the time of the prompt for records without one.
+
+Every text is masked by the Inbox's redaction rules on the way out
+(:ref:`redaction`). The mapping follows the rules of the transcript reader
+of Happy (MIT licence, Copyright (c) 2026 Happy Coder Contributors),
+reimplemented for the Inbox.
+
+A transcript holds the owner's conversation with Claude, including what
+tools read and printed. Turned on, it leaves the computer in the compact
+form above, through the owner's own node, to the devices the switch names;
+the switch is off by default.
+
+Resuming a session
+==================
+
+With the switch ``resume`` on for a device, the owner may continue an ended
+session from it (:ref:`resume`). The Inbox runs ``claude -p --resume
+<session id> --permission-mode default`` in the session's working
+directory, with the owner's text on standard input, the environment of the
+scheduler's runs without a task (``ANET_INBOX_HEADLESS=1``,
+``ANET_INBOX_THREAD``, ``ANET_INBOX_AGENT``, ``ANET_INBOX_DIR``), and, in a
+settings file of its own, the Inbox's hooks that the user's and the
+project's settings do not already run. The run's output is discarded; its
+hooks open the session's next turn, and its permission requests reach the
+devices, as in any headless run. One run per session at a time; a session
+that has not ended and reported within ten minutes counts as held by its
+terminal and is not resumed. A run ends after the scheduler's time limit
+(``scheduler.minutes``, default 30), through its own process group. The
+scheduler's ``path``, ``model`` and ``args`` apply when they are set;
+otherwise ``claude`` is found on ``PATH``. The scheduler itself need not be
+enabled.
+
 Headless runs and the scheduler
 ===============================
 
@@ -331,7 +432,11 @@ What leaves the computer
 Through the owner's own node, to the owner's own devices only: turn titles,
 questions and their suggested answers, plan texts, the tool input of
 permission requests (for a file write, the text to be written, at most
-4096 bytes), Claude's last message of a turn that was shown, and the
-subjects of the agent's plan items, with secrets masked. The hooks never
-read the transcript; of a tool's output they read only the plan tools'
-replies, and never send it. Nothing is sent anywhere else.
+4096 bytes), Claude's last message of a turn, the subjects of the agent's
+plan items, the prompt of each turn and the latest activity (as the switch
+``prompts`` allows; never to cards), and, only where the switch
+``transcripts`` is on, the compact transcript, all with secrets masked. The
+hooks never read the transcript; the Inbox reads it when a device with the
+switch asks. Of a tool's output the hooks read only the plan tools'
+replies, and never send it; the Inbox sends a tool's output only with the
+switch ``transcripts_tool_output``. Nothing is sent anywhere else.

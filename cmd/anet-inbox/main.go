@@ -38,7 +38,7 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
-var version = "0.3.1"
+var version = "0.3.2"
 
 const usage = `anet-inbox: the layer between the owner's devices and the agents on this machine
 
