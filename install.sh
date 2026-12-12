@@ -16,7 +16,7 @@
 
 set -eu
 
-VERSION=0.3.0
+VERSION=0.3.1
 REPO_URL=https://github.com/ANetResearch/ANet-Inbox
 
 usage() {
@@ -29,7 +29,7 @@ and sudo is never used.
 
 Options:
   --yes            do not ask for confirmation (non-interactive use)
-  --version V      the release to install (default: the script's own, 0.3.0)
+  --version V      the release to install (default: the script's own, 0.3.1)
   --prefix DIR     install the binary to DIR/bin (default: ~/.local)
   --no-service     do not write the systemd user unit
   --base-url URL   where the release's files are (default: the GitHub release

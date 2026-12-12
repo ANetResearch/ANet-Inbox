@@ -57,8 +57,8 @@ binary for the current user without sudo after showing its plan and
 verifying the checksum. Download it, check it, read it, then run it:
 
 ```sh
-curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.0/install.sh
-curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.0/SHA256SUMS
+curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/install.sh
+curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.1/SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sh install.sh
 ```

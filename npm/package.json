@@ -1,6 +1,6 @@
 {
   "name": "anet-inbox-install",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Installs ANet Inbox for the current user: runs the release's install.sh, which downloads the binary for this system and verifies its SHA-256 against the release's checksum file.",
   "license": "SEE LICENSE IN LICENSE",
   "homepage": "https://github.com/ANetResearch/ANet-Inbox",
