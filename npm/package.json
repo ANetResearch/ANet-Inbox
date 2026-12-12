@@ -1,0 +1,26 @@
+{
+  "name": "anet-inbox-install",
+  "version": "0.3.0",
+  "description": "Installs ANet Inbox for the current user: runs the release's install.sh, which downloads the binary for this system and verifies its SHA-256 against the release's checksum file.",
+  "license": "SEE LICENSE IN LICENSE",
+  "homepage": "https://github.com/ANetResearch/ANet-Inbox",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ANetResearch/ANet-Inbox.git"
+  },
+  "bin": {
+    "anet-inbox-install": "bin/anet-inbox-install.js"
+  },
+  "files": [
+    "bin/anet-inbox-install.js",
+    "install.sh",
+    "LICENSE"
+  ],
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}
