@@ -2,7 +2,7 @@
 Release notes
 =============
 
-0.2.0 (unreleased)
+0.2.0 (2026-12-12)
 ==================
 
 Contract 1.1 and the owner's routing policy.
