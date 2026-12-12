@@ -69,12 +69,15 @@ const (
 	Deliver    = "deliver"
 )
 
-// Switches are the class switches of one device class.
+// Switches are the class switches of one device class, and the class's
+// settings of the session switches (Content; left out: those of the
+// Inbox).
 type Switches struct {
 	Decisions    bool `json:"decisions"`
 	Lifecycle    bool `json:"lifecycle"`
 	Progress     bool `json:"progress"`
 	Conversation bool `json:"conversation"`
+	Content
 }
 
 // Override is the switches of one device over those of its class; a switch
@@ -84,6 +87,92 @@ type Override struct {
 	Lifecycle    *bool `json:"lifecycle,omitempty"`
 	Progress     *bool `json:"progress,omitempty"`
 	Conversation *bool `json:"conversation,omitempty"`
+	Content
+}
+
+// Transcript modes (the switch transcripts).
+const (
+	TranscriptsOff     = "off"
+	TranscriptsCompact = "compact"
+)
+
+// Mode is the value of the switch transcripts: off or compact. In JSON it
+// is one of these words; false reads as off and true as compact.
+type Mode string
+
+// UnmarshalJSON reads a mode, or a boolean.
+func (m *Mode) UnmarshalJSON(b []byte) error {
+	var on bool
+	if json.Unmarshal(b, &on) == nil {
+		*m = TranscriptsOff
+		if on {
+			*m = TranscriptsCompact
+		}
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("transcripts: off or compact")
+	}
+	*m = Mode(s)
+	return nil
+}
+
+func (m Mode) valid() bool { return m == TranscriptsOff || m == TranscriptsCompact }
+
+// Content is what the owner's devices may read of agent sessions (contract
+// 1.2), for a device class or one device; a switch left out follows the
+// class, then the Inbox.
+type Content struct {
+	Sessions    *bool `json:"sessions,omitempty"`                // list sessions and turns
+	Prompts     *bool `json:"prompts,omitempty"`                 // the masked prompt in the task object
+	Transcripts *Mode `json:"transcripts,omitempty"`             // off or compact: the queries transcript and entry
+	ToolOutput  *bool `json:"transcripts_tool_output,omitempty"` // a tool's output in entry
+	Resume      *bool `json:"resume,omitempty"`                  // a text may resume an ended session
+}
+
+// Access is the session switches as they apply to one device.
+type Access struct {
+	Sessions    bool   `json:"sessions"`
+	Prompts     bool   `json:"prompts"`
+	Transcripts string `json:"transcripts"`
+	ToolOutput  bool   `json:"transcripts_tool_output"`
+	Resume      bool   `json:"resume"`
+}
+
+// Access resolves the session switches for a device: its own, else its
+// class's, else the Inbox's. A card never receives prompts or
+// transcripts and never resumes a session.
+func (p Policy) Access(d Device) Access {
+	a := Access{Sessions: p.Sessions, Prompts: p.Prompts, Transcripts: string(p.Transcripts), ToolOutput: p.TranscriptsToolOutput, Resume: p.Resume}
+	apply := func(c Content) {
+		if c.Sessions != nil {
+			a.Sessions = *c.Sessions
+		}
+		if c.Prompts != nil {
+			a.Prompts = *c.Prompts
+		}
+		if c.Transcripts != nil {
+			a.Transcripts = string(*c.Transcripts)
+		}
+		if c.ToolOutput != nil {
+			a.ToolOutput = *c.ToolOutput
+		}
+		if c.Resume != nil {
+			a.Resume = *c.Resume
+		}
+	}
+	apply(p.Classes[d.Kind].Content)
+	if o, ok := p.Devices[d.AID]; ok {
+		apply(o.Content)
+	}
+	if a.Transcripts != TranscriptsCompact {
+		a.Transcripts, a.ToolOutput = TranscriptsOff, false
+	}
+	if d.Kind == Card {
+		a.Prompts, a.Transcripts, a.ToolOutput, a.Resume = false, TranscriptsOff, false, false
+	}
+	return a
 }
 
 // Agent is the rule for the agents whose thread matches Thread. The first
@@ -136,6 +225,14 @@ type Policy struct {
 	VisibleAfter  int                 `json:"visible_after_s"`    // a provisional task is shown after this long
 	LongTask      int                 `json:"long_task_s"`        // a finished task that ran this long alerts a card
 	AwayAfter     int                 `json:"away_after_s"`       // the owner counts as away from a terminal without input for this long; 0: the terminal does not count
+
+	// The session switches (contract 1.2) for the whole Inbox; classes and
+	// devices may set their own (Content).
+	Sessions              bool `json:"sessions"`                // devices with the feature session may list sessions and turns
+	Prompts               bool `json:"prompts"`                 // the masked prompt travels in the task object (never to cards)
+	Transcripts           Mode `json:"transcripts"`             // off (default) or compact: the queries transcript and entry are answered
+	TranscriptsToolOutput bool `json:"transcripts_tool_output"` // entry includes a tool's output
+	Resume                bool `json:"resume"`                  // a text with resume starts a headless run of an ended session
 }
 
 func on() *bool  { b := true; return &b }
@@ -167,6 +264,9 @@ func Default() Policy {
 		VisibleAfter:  120,
 		LongTask:      120,
 		AwayAfter:     120,
+		Sessions:      true,
+		Prompts:       true,
+		Transcripts:   TranscriptsOff,
 	}
 }
 
@@ -317,6 +417,19 @@ func (p Policy) Check() error {
 	}
 	if p.VisibleAfter < 0 || p.VisibleAfter > 86400 || p.LongTask < 0 || p.LongTask > 86400 || p.AwayAfter < 0 || p.AwayAfter > 86400 {
 		return fmt.Errorf("visible_after_s, long_task_s and away_after_s: 0–86400")
+	}
+	if !p.Transcripts.valid() {
+		return fmt.Errorf("transcripts: off or compact")
+	}
+	for k, c := range p.Classes {
+		if c.Transcripts != nil && !c.Transcripts.valid() {
+			return fmt.Errorf("classes.%s.transcripts: off or compact", k)
+		}
+	}
+	for k, o := range p.Devices {
+		if o.Transcripts != nil && !o.Transcripts.valid() {
+			return fmt.Errorf("devices.%s.transcripts: off or compact", k)
+		}
 	}
 	return nil
 }

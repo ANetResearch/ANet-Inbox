@@ -91,7 +91,7 @@ func (c *Core) grantFor(a *contract.Ask, taskID, thread string) (store.Grant, bo
 	if a.Type != contract.AskApproval || (a.Form != "" && a.Form != contract.FormConfirm) || contract.HighRisk(a) || a.Category == "" {
 		return store.Grant{}, false
 	}
-	g, ok, err := c.st.MatchGrant(taskID, thread, a.Category, a.Risk, now())
+	g, ok, err := c.st.MatchGrant(taskID, thread, a.Category, a.Risk, now(), "", "")
 	if err != nil || !ok {
 		return store.Grant{}, false
 	}

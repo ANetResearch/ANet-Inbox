@@ -25,6 +25,9 @@ type Event struct {
 	TaskID   string // the task the message is about
 	TaskFrom string // the AID of the device that submitted the task
 	TaskTook int64  // seconds the task ran, for a result
+	// Present: the owner is at this computer (a result then reaches phones
+	// without an alert; contract 1.2, the presence rule of requests).
+	Present bool
 }
 
 // Route is the outcome of the policy for one receiver.
@@ -108,6 +111,10 @@ func (p Policy) Route(ev Event, d Device, now time.Time) Route {
 			r.Pri = 2
 		case EvCancelled:
 			r.Pri = 0
+		}
+		if (ev.Ev == EvDone || ev.Ev == EvFailed) && ev.Present && d.Kind == Phone {
+			r.Pri = 0 // results alert phones only while the owner is away
+			r.Rule += ", owner present"
 		}
 	case Conversation:
 		if ev.Ev == EvOwner && card {

@@ -400,7 +400,7 @@ func TestGrants(t *testing.T) {
 		{"", "claude:y", "exec", 0, 2000, ""},
 		{"", "claude:x", "exec", 0, 1500, ""},
 	} {
-		g, ok, err := st.MatchGrant(c.task, c.thread, c.cat, c.risk, c.now)
+		g, ok, err := st.MatchGrant(c.task, c.thread, c.cat, c.risk, c.now, "", "")
 		if err != nil || (c.want == "") == ok || (ok && g.ID != c.want) {
 			t.Errorf("%+v: %v %v %v", c, g.ID, ok, err)
 		}
@@ -412,7 +412,7 @@ func TestGrants(t *testing.T) {
 		t.Fatalf("active after the timed one ended %+v", gs)
 	}
 	st.RevokeTaskGrants("t-1")
-	if _, ok, _ := st.MatchGrant("t-1", "claude:x", "write", 1, 1000); ok {
+	if _, ok, _ := st.MatchGrant("t-1", "claude:x", "write", 1, 1000, "", ""); ok {
 		t.Fatal("a grant of an ended task still decides")
 	}
 	if ok, _ := st.RevokeGrant("g-timed"); !ok {

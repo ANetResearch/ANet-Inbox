@@ -141,6 +141,43 @@ ALTER TABLE grants ADD COLUMN allowed_by_us INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX grants_peer ON grants(kind, aid, revoked, until);
 ALTER TABLE task_input ADD COLUMN peer INTEGER NOT NULL DEFAULT 0;
 `,
+	// 4: contract 1.2, agent sessions. The turn of a session that a task is
+	// (session key, number, the masked prompt, its origin, the agent's id of
+	// the prompt, the milestones), the session and tool of a request and of
+	// a grant for the rest of a session, the sessions, and the index of
+	// each session's transcript: where its entries are in the agent's own
+	// file, never their content.
+	`
+ALTER TABLE task ADD COLUMN session TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN turn INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE task ADD COLUMN prompt TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN prompt_origin TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN prompt_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN steps TEXT NOT NULL DEFAULT '';
+CREATE INDEX task_session ON task(session, turn);
+ALTER TABLE ask ADD COLUMN session TEXT NOT NULL DEFAULT '';
+ALTER TABLE ask ADD COLUMN tool_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE grants ADD COLUMN session TEXT NOT NULL DEFAULT '';
+ALTER TABLE grants ADD COLUMN tool_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX grants_session ON grants(kind, scope, session, tool_key, revoked);
+CREATE TABLE session (
+  id TEXT PRIMARY KEY, source TEXT NOT NULL, source_ref TEXT NOT NULL, agent_ref TEXT NOT NULL DEFAULT '',
+  app TEXT NOT NULL DEFAULT '', thread TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', cwd TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '', transcript TEXT NOT NULL DEFAULT '',
+  started INTEGER NOT NULL, updated INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0, ended INTEGER NOT NULL DEFAULT 0,
+  turns INTEGER NOT NULL DEFAULT 0, last_task TEXT NOT NULL DEFAULT '',
+  activity TEXT NOT NULL DEFAULT '', activity_at INTEGER NOT NULL DEFAULT 0, headless INTEGER NOT NULL DEFAULT 0,
+  tx_off INTEGER NOT NULL DEFAULT 0, tx_seq INTEGER NOT NULL DEFAULT 0, tx_turn INTEGER NOT NULL DEFAULT 0, tx_file TEXT NOT NULL DEFAULT '');
+CREATE INDEX session_ref ON session(source, source_ref);
+CREATE INDEX session_updated ON session(updated);
+CREATE TABLE tx_entry (
+  session TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL, turn INTEGER NOT NULL DEFAULT 0,
+  sub INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '', PRIMARY KEY (session, seq));
+CREATE TABLE tx_part (
+  session TEXT NOT NULL, seq INTEGER NOT NULL, part INTEGER NOT NULL, off INTEGER NOT NULL, len INTEGER NOT NULL, blk INTEGER NOT NULL);
+CREATE INDEX tx_part_seq ON tx_part(session, seq);
+CREATE TABLE tx_key (session TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session, key));
+`,
 }
 
 // SchemaVersion is the schema version this package writes.
@@ -411,6 +448,10 @@ type Ask struct {
 	Values     [][]string       `json:"values,omitempty"`  // 1.1: form questions
 	Via        string           `json:"via,omitempty"`     // 1.1: the surface that answered
 	Grant      string           `json:"grant,omitempty"`   // the scope grant that decided it, without asking
+	// The agent session and the tool the request is about (1.2): a grant
+	// for the rest of the session is kept under them.
+	Session string `json:"-"`
+	ToolKey string `json:"-"`
 }
 
 // answerFields are the 1.1 parts of a decision, kept as JSON.
@@ -422,18 +463,19 @@ type answerFields struct {
 
 func (s *Store) PutAsk(a Ask) error {
 	body, _ := json.Marshal(a.Msg)
-	_, err := s.db.Exec(`INSERT INTO ask (id, thread, task_id, agent, body, risk, expires, created, state, source) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		a.Msg.ID, a.Msg.Thread, a.TaskID, a.Msg.Agent, string(body), a.Msg.Ask.Risk, a.Msg.Ask.Expires, Now(), a.State, a.Source)
+	_, err := s.db.Exec(`INSERT INTO ask (id, thread, task_id, agent, body, risk, expires, created, state, source, session, tool_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Msg.ID, a.Msg.Thread, a.TaskID, a.Msg.Agent, string(body), a.Msg.Ask.Risk, a.Msg.Ask.Expires, Now(), a.State, a.Source, a.Session, a.ToolKey)
 	return err
 }
 
-const askCols = `body, task_id, state, choice, scope, until, by_aid, by_name, decided, source, answer_text, answer, grant_id`
+const askCols = `body, task_id, state, choice, scope, until, by_aid, by_name, decided, source, answer_text, answer, grant_id, session, tool_key`
 
 func scanAsk(r scanner) (Ask, error) {
 	var a Ask
 	var body, answer string
 	var choice sql.NullInt64
-	if err := r.Scan(&body, &a.TaskID, &a.State, &choice, &a.Scope, &a.Until, &a.ByAID, &a.ByName, &a.Decided, &a.Source, &a.AnswerText, &answer, &a.Grant); err != nil {
+	if err := r.Scan(&body, &a.TaskID, &a.State, &choice, &a.Scope, &a.Until, &a.ByAID, &a.ByName, &a.Decided, &a.Source, &a.AnswerText, &answer, &a.Grant,
+		&a.Session, &a.ToolKey); err != nil {
 		return a, err
 	}
 	json.Unmarshal([]byte(body), &a.Msg)
@@ -588,6 +630,23 @@ type Task struct {
 	After       string           `json:"after,omitempty"`       // the ended task this one follows up
 	Headless    bool             `json:"headless,omitempty"`
 	Progress    *contract.Status `json:"progress,omitempty"` // the last status
+
+	// A turn of an agent session (contract 1.2). These are sent only as the
+	// queries and the task object of 1.2 allow, never with the task itself.
+	Session      string `json:"-"` // the session key
+	Turn         int    `json:"-"` // the turn's number in the session
+	Prompt       string `json:"-"` // the prompt, masked, at most contract.MaxPromptBytes; "" for a system turn
+	PromptOrigin string `json:"-"` // owner or system
+	PromptID     string `json:"-"` // the agent's own id of the prompt, to find it in the transcript
+	Steps        []Step `json:"-"` // the milestones
+}
+
+// Step is a milestone of a task.
+type Step struct {
+	Step string `json:"step"`
+	N    int    `json:"n,omitempty"`
+	Of   int    `json:"of,omitempty"`
+	At   int64  `json:"at"`
 }
 
 // Ended reports whether the task has ended.
@@ -595,9 +654,11 @@ func (t Task) Ended() bool { return t.State == "done" || t.State == "failed" || 
 
 func (s *Store) PutTask(t Task) (bool, error) {
 	res, err := s.db.Exec(`INSERT OR IGNORE INTO task (id, thread, from_aid, text, voice, state, created, updated,
-		source, source_ref, title, origin, app, agent, visible, promote_at, after, headless) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		source, source_ref, title, origin, app, agent, visible, promote_at, after, headless,
+		session, turn, prompt, prompt_origin, prompt_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.Thread, t.From, t.Text, t.Voice, t.State, Now(), Now(),
-		t.Source, t.SourceRef, t.Title, t.Origin, t.App, t.Agent, b2i(!t.Provisional), t.PromoteAt, t.After, b2i(t.Headless))
+		t.Source, t.SourceRef, t.Title, t.Origin, t.App, t.Agent, b2i(!t.Provisional), t.PromoteAt, t.After, b2i(t.Headless),
+		t.Session, t.Turn, t.Prompt, t.PromptOrigin, t.PromptID)
 	if err != nil {
 		return false, err
 	}
@@ -606,20 +667,25 @@ func (s *Store) PutTask(t Task) (bool, error) {
 }
 
 const taskCols = `id, thread, from_aid, text, voice, state, created, updated, result,
-	source, source_ref, title, origin, app, agent, visible, promote_at, after, headless, progress`
+	source, source_ref, title, origin, app, agent, visible, promote_at, after, headless, progress,
+	session, turn, prompt, prompt_origin, prompt_id, steps`
 
 func scanTask(r scanner) (Task, error) {
 	var t Task
 	var visible, headless int
-	var progress string
+	var progress, steps string
 	err := r.Scan(&t.ID, &t.Thread, &t.From, &t.Text, &t.Voice, &t.State, &t.Created, &t.Updated, &t.Result,
-		&t.Source, &t.SourceRef, &t.Title, &t.Origin, &t.App, &t.Agent, &visible, &t.PromoteAt, &t.After, &headless, &progress)
+		&t.Source, &t.SourceRef, &t.Title, &t.Origin, &t.App, &t.Agent, &visible, &t.PromoteAt, &t.After, &headless, &progress,
+		&t.Session, &t.Turn, &t.Prompt, &t.PromptOrigin, &t.PromptID, &steps)
 	t.Provisional, t.Headless = visible == 0, headless != 0
 	if progress != "" {
 		var st contract.Status
 		if json.Unmarshal([]byte(progress), &st) == nil {
 			t.Progress = &st
 		}
+	}
+	if steps != "" {
+		json.Unmarshal([]byte(steps), &t.Steps)
 	}
 	return t, err
 }
@@ -1216,19 +1282,23 @@ type Grant struct {
 	// AllowedByUs: the Inbox put the peer on the node's allow list for this
 	// grant, and takes it off when no grant needs it any more.
 	AllowedByUs bool `json:"allowed_by_us,omitempty"`
+	// Scope session (1.2): the agent session, and the tool (Bash: with a
+	// hash of the exact command) the grant allows.
+	Session string `json:"session,omitempty"`
+	ToolKey string `json:"tool,omitempty"`
 }
 
 // InForce reports whether a grant is in force at now.
 func (g Grant) InForce(now int64) bool { return g.Revoked == 0 && (g.Until == 0 || g.Until > now) }
 
-const grantCols = `id, kind, scope, task_id, thread, category, max_risk, until, ask_id, by_aid, by_name, aid, label, threads, may, created, revoked, allowed_by_us`
+const grantCols = `id, kind, scope, task_id, thread, category, max_risk, until, ask_id, by_aid, by_name, aid, label, threads, may, created, revoked, allowed_by_us, session, tool_key`
 
 func scanGrant(r scanner) (Grant, error) {
 	var g Grant
 	var threads, may string
 	var allowed int
 	err := r.Scan(&g.ID, &g.Kind, &g.Scope, &g.TaskID, &g.Thread, &g.Category, &g.MaxRisk, &g.Until, &g.AskID, &g.ByAID, &g.ByName,
-		&g.AID, &g.Label, &threads, &may, &g.Created, &g.Revoked, &allowed)
+		&g.AID, &g.Label, &threads, &may, &g.Created, &g.Revoked, &allowed, &g.Session, &g.ToolKey)
 	json.Unmarshal([]byte(threads), &g.Threads)
 	json.Unmarshal([]byte(may), &g.May)
 	g.AllowedByUs = allowed != 0
@@ -1247,9 +1317,9 @@ func (s *Store) PutGrant(g Grant) error {
 	if g.Created == 0 {
 		g.Created = Now()
 	}
-	_, err := s.db.Exec(`INSERT INTO grants (`+grantCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO grants (`+grantCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		g.ID, g.Kind, g.Scope, g.TaskID, g.Thread, g.Category, g.MaxRisk, g.Until, g.AskID, g.ByAID, g.ByName,
-		g.AID, g.Label, string(threads), string(may), g.Created, g.Revoked, b2i(g.AllowedByUs))
+		g.AID, g.Label, string(threads), string(may), g.Created, g.Revoked, b2i(g.AllowedByUs), g.Session, g.ToolKey)
 	return err
 }
 
@@ -1309,11 +1379,13 @@ func (s *Store) CancelDeliveriesTo(aid string) error {
 
 // MatchGrant returns the newest scope grant that decides a request of a
 // task (scope task) or a thread (scope timed, not yet over) in a category,
-// at a risk no higher than the grant's.
-func (s *Store) MatchGrant(taskID, thread, category string, risk int, now int64) (Grant, bool, error) {
-	g, err := scanGrant(s.db.QueryRow(`SELECT `+grantCols+` FROM grants WHERE kind='scope' AND revoked=0 AND category=? AND max_risk>=?
-		AND ((scope='task' AND task_id<>'' AND task_id=?) OR (scope='timed' AND thread=? AND until>?))
-		ORDER BY created DESC, rowid DESC LIMIT 1`, category, risk, taskID, thread, now))
+// or (scope session) of an agent session for a tool, at a risk no higher
+// than the grant's.
+func (s *Store) MatchGrant(taskID, thread, category string, risk int, now int64, session, toolKey string) (Grant, bool, error) {
+	g, err := scanGrant(s.db.QueryRow(`SELECT `+grantCols+` FROM grants WHERE kind='scope' AND revoked=0 AND max_risk>=?
+		AND ((category=? AND ((scope='task' AND task_id<>'' AND task_id=?) OR (scope='timed' AND thread=? AND until>?)))
+		  OR (scope='session' AND session<>'' AND session=? AND tool_key<>'' AND tool_key=?))
+		ORDER BY created DESC, rowid DESC LIMIT 1`, risk, category, taskID, thread, now, session, toolKey))
 	if errors.Is(err, sql.ErrNoRows) {
 		return g, false, nil
 	}
@@ -1353,6 +1425,16 @@ func (s *Store) RevokeGrant(id string) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// RevokeSessionGrants ends the grants for the rest of a session (when the
+// session ends).
+func (s *Store) RevokeSessionGrants(session string) error {
+	if session == "" {
+		return nil
+	}
+	_, err := s.db.Exec(`UPDATE grants SET revoked=? WHERE kind='scope' AND scope='session' AND session=? AND revoked=0`, Now(), session)
+	return err
 }
 
 // RevokeTaskGrants ends the grants of a task (when it ends).
@@ -1395,8 +1477,8 @@ type Retention struct {
 // Pruned counts what Prune removed. Files are voice files of removed
 // tasks, for the caller to delete.
 type Pruned struct {
-	Messages, Asks, Tasks, Remote, Deliveries, Audit, Grants int64
-	Files                                                    []string
+	Messages, Asks, Tasks, Remote, Deliveries, Audit, Grants, Sessions int64
+	Files                                                              []string
 }
 
 // Prune removes what is older than the retention allows.
@@ -1448,6 +1530,17 @@ func (s *Store) Prune(r Retention) (Pruned, error) {
 			return p, err
 		}
 		if err := exec(&kv, `DELETE FROM kv WHERE k LIKE 'session-ended:%' AND CAST(v AS INTEGER) < ?`, r.ContentBefore); err != nil {
+			return p, err
+		}
+		// Sessions not updated within the retention, with their transcript
+		// index, unless a turn of theirs is still open.
+		old := `SELECT id FROM session WHERE updated < ? AND id NOT IN (SELECT session FROM task WHERE session<>'' AND state IN ('open','claimed'))`
+		for _, t := range []string{"tx_part", "tx_entry", "tx_key"} {
+			if err := exec(&kv, `DELETE FROM `+t+` WHERE session IN (`+old+`)`, r.ContentBefore); err != nil {
+				return p, err
+			}
+		}
+		if err := exec(&p.Sessions, `DELETE FROM session WHERE id IN (`+old+`)`, r.ContentBefore); err != nil {
 			return p, err
 		}
 	}
