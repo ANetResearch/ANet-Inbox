@@ -259,6 +259,35 @@ func TestWake(t *testing.T) {
 	if r := p2.Route(Event{Class: Decisions, Pri: 2}, phone, noon); r.Wake {
 		t.Error("the switch is off")
 	}
+	if p.WakeEvery != 120 {
+		t.Errorf("default interval %d", p.WakeEvery)
+	}
+	for _, bad := range []string{`{"phone_wake_every_s": 29}`, `{"phone_wake_every_s": 3601}`} {
+		if _, err := Patch(p, []byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	// Quiet hours of phones: nothing that is not a request wakes; a held
+	// request wakes when the hold ends, a quiet one never, one delivered as
+	// it is at once.
+	q, _ := Patch(p, []byte(`{"quiet": {"phone": {"on": true}}}`))
+	if r := q.Route(Event{Class: Notices, Pri: 2}, phone, night); r.Wake {
+		t.Errorf("an urgent notice during quiet hours %+v", r)
+	}
+	if r := q.Route(Event{Class: Lifecycle, Ev: EvFailed, TaskID: "t"}, phone, night); r.Wake {
+		t.Errorf("a failure during quiet hours %+v", r)
+	}
+	if r := q.Route(Event{Class: Decisions, Pri: 2}, phone, night); !r.Wake || r.HoldUntil == 0 {
+		t.Errorf("a held request %+v", r)
+	}
+	q2, _ := Patch(q, []byte(`{"quiet": {"phone": {"asks": "quiet"}}}`))
+	if r := q2.Route(Event{Class: Decisions, Pri: 2}, phone, night); r.Wake || !r.Quiet {
+		t.Errorf("a quiet request %+v", r)
+	}
+	q3, _ := Patch(q, []byte(`{"quiet": {"phone": {"asks": "deliver"}}}`))
+	if r := q3.Route(Event{Class: Decisions, Pri: 2}, phone, night); !r.Wake || r.HoldUntil != 0 {
+		t.Errorf("a request delivered as it is %+v", r)
+	}
 }
 
 func TestPatchAndCheck(t *testing.T) {

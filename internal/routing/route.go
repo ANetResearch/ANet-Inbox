@@ -32,7 +32,7 @@ type Route struct {
 	CKey      string // coalescing key: a newer message with the key replaces one still waiting
 	Every     int64  // least seconds between two messages with CKey
 	Budget    bool   // counts toward the card budget
-	Wake      bool   // the receiver is a phone that may be woken (content-free) for this message
+	Wake      bool   // the receiver is a phone that may be woken (content-free) for this message: at once, or when HoldUntil comes
 	Rule      string // the rule that decided, for logs and tests
 }
 
@@ -131,7 +131,11 @@ func (p Policy) Route(ev Event, d Device, now time.Time) Route {
 		r.Every = int64(p.ProgressEvery[d.Kind])
 	}
 	r.Budget = card && ev.Class != Decisions
-	r.Wake = d.Kind == Phone && p.PhoneWake && r.HoldUntil == 0 && (ev.Class == Decisions || r.Pri >= 1)
+	// A phone is woken for a request and for what alerts. During its quiet
+	// hours nothing alerts and a request is either held (the wake follows
+	// when the hold ends), delivered quietly (no wake) or delivered as it is
+	// (the request keeps its urgency, and wakes).
+	r.Wake = d.Kind == Phone && p.PhoneWake && !r.Quiet && (ev.Class == Decisions || r.Pri >= 1)
 	return r
 }
 

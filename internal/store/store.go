@@ -1092,6 +1092,14 @@ func (s *Store) Sync(device string, pull bool, since int64, maxBytes int) ([]Del
 	return out, cursor, more, nil
 }
 
+// PullWaiting reports whether a device that fetches its messages has
+// deliveries it has not fetched yet and may fetch now.
+func (s *Store) PullWaiting(device string, now int64) bool {
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM outbox WHERE device=? AND state='pull' AND next_at<=?`, device, now).Scan(&n)
+	return n > 0
+}
+
 // OutboxCounts reports deliveries by state.
 func (s *Store) OutboxCounts() map[string]int {
 	out := map[string]int{}

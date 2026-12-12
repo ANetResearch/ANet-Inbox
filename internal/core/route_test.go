@@ -408,8 +408,9 @@ func TestDecisionModes(t *testing.T) {
 func TestPullDeviceAndWake(t *testing.T) {
 	c := newCore(t)
 	addDevice(t, c, phoneAID, contract.DevicePhone, "iPhone", contract.FeatAsk, contract.FeatPull, contract.FeatStatus)
+	c.st.Declare(phoneAID, "1.1", []string{contract.FeatAsk, contract.FeatPull, contract.FeatStatus}, contract.DefaultLimits(contract.DevicePhone), 2, "")
 	var woken []string
-	c.Waker = func(d store.Device, id string) { woken = append(woken, id) }
+	c.Waker = func(d store.Device, w Wake) { woken = append(woken, w.Msg) }
 	a, err := c.CreateAsk(AskRequest{Text: "x", Risk: 1})
 	if err != nil {
 		t.Fatal(err)

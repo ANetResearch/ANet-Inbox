@@ -326,6 +326,7 @@ func TestLoopback(t *testing.T) {
 	studio := newInbox(t, ctx, n, studioAID, "Studio")
 	mac := newInbox(t, ctx, n, macAID, "Mac")
 	n.add(cardAID, fakeCard(), secret())
+	n.add(phoneAID, fakeCard(), secret()) // the phone's node takes the wakes
 	A := studio.core
 
 	// The group: today's card, a phone, and the Mac's Inbox as a desktop
@@ -518,8 +519,16 @@ func TestLoopback(t *testing.T) {
 			}
 		}
 	}
-	if len(n.bodies(phoneAID)) != 0 {
-		t.Fatal("the Inbox called a phone that fetches its messages")
+	// The phone that fetches its messages was called with wakes only: the
+	// kind and a counter that grows, nothing else.
+	wakes := n.bodies(phoneAID)
+	if len(wakes) == 0 {
+		t.Fatal("the phone that fetches was never woken")
+	}
+	for i, b := range wakes {
+		if want := fmt.Sprintf(`{"kind":"wake","n":%d}`, i+1); string(b) != want {
+			t.Fatalf("call %d to the phone: %s, want %s", i, b, want)
+		}
 	}
 }
 

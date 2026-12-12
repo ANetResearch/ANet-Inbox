@@ -52,10 +52,12 @@ type Core struct {
 	budgets *routing.Budgets
 	loc     *time.Location // quiet hours are in this time zone
 
-	// Waker, when set, is called for each phone that the routing policy
-	// lets wake for a message (the switch phone_wake). This version does
-	// not deliver wakes; the call is the place for a later one to.
-	Waker func(d store.Device, msgID string)
+	// Waker is called for each device that may be woken (Wakeable) when
+	// the routing policy wakes it for a message (the switch phone_wake). The
+	// default sends the content-free wake of wake.go, rate-limited per
+	// device; tests replace it.
+	Waker func(d store.Device, w Wake)
+	wk    wakes
 }
 
 // New returns an Inbox. Self is the AID of the node it serves.
@@ -64,8 +66,9 @@ func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, s
 		st: st, node: nc, lay: lay, cfg: cfg, self: self, logf: logf,
 		askWait: map[string]chan struct{}{}, taskSig: make(chan struct{}), msgSig: make(chan struct{}),
 		kick: make(chan struct{}, 1), urgent: map[string][]int64{}, panelSig: make(chan struct{}),
-		budgets: routing.NewBudgets(), loc: time.Local,
+		budgets: routing.NewBudgets(), loc: time.Local, wk: wakes{dev: map[string]*wakeState{}},
 	}
+	c.Waker = c.queueWake
 	pol, err := routing.Parse(st.Routing())
 	if err != nil {
 		logf("routing policy: %v; the defaults apply", err)
@@ -250,6 +253,7 @@ func (c *Core) RemoveDevice(aid string) error {
 		}
 	}
 	c.st.Audit(aid, "device_removed", map[string]any{"name": d.Name})
+	c.forgetWakes(aid)
 	return c.st.RemoveDevice(aid)
 }
 
@@ -1095,6 +1099,7 @@ func (c *Core) Run(ctx context.Context) {
 			c.expireAsks()
 			c.promoteDue()
 			c.sendDigests()
+			c.sendWakes()
 			c.sendDue(ctx)
 		case <-poll.C:
 			c.pollSent(ctx)

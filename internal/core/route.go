@@ -146,8 +146,8 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 		if err != nil {
 			return n, err
 		}
-		if r.Wake && c.Waker != nil {
-			c.Waker(d, m.ID)
+		if r.Wake && c.Waker != nil && Wakeable(d) {
+			c.Waker(d, Wake{Msg: m.ID, At: max(now(), r.HoldUntil), Urgent: sp.ev.Class == routing.Decisions})
 		}
 		n++
 	}
