@@ -292,13 +292,50 @@ it did not declare:
 
 ``pull`` (1.1)
     Fetches its messages with the query ``sync`` instead of receiving
-    calls. The Inbox never calls such a device.
+    calls. The Inbox never calls such a device with a message; a phone of
+    1.1 with ``pull`` may receive the wake described in :ref:`wake`.
 
 Results and notices sent to cards are reduced to plain text: code fences,
 headings, emphasis and backquotes are removed, list items are joined with
 ``·``, and lines are joined with spaces.
 
 .. _task-object:
+
+.. _wake:
+
+Waking a phone that fetches
+===========================
+
+A phone that fetches its messages (``pull``) is not called with them. So
+that a request or an alerting message reaches it before its next scheduled
+fetch, the Inbox may send the phone's node one ``message.send/1`` call
+whose arguments carry no content. They are exactly these bytes, without
+whitespace and in this order::
+
+   {"kind":"wake","n":<n>}
+
+``<n>`` is a positive decimal integer without sign, leading zeros,
+fraction or exponent. It counts the wakes sent to that phone, starting at
+1 and increasing by one with each wake, and is kept while the phone stays
+in the group; removing the phone resets it. The call has no ``id``, ``at``,
+``text``, ``thread`` or file, and the identifier of the anet message that
+carries it (``inbox-wake-`` followed by random characters) is not part of
+the arguments.
+
+``wake`` is not a kind of message: it is valid only in this call, which an
+Inbox sends only to devices of kind ``phone`` that declared contract 1.1
+or later and ``pull``. A device of 1.0, a card, a desktop and any device
+that receives calls never receive it. A phone that receives it:
+
+* fetches with ``sync`` when it can; it does not show, store or forward
+  the call, which holds nothing to show;
+* may ignore ``n``, or use it only to drop a wake whose ``n`` is not
+  greater than the last one seen; ``n`` says nothing about what waits;
+* answers the call in any way; the Inbox does not read the answer, does
+  not repeat the call (it waits up to 20 seconds for the node to accept
+  it), and records a failure only in its log.
+
+When a wake is sent is the routing policy's choice (:ref:`phone-wake`).
 
 The task object
 ===============

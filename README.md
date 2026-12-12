@@ -33,13 +33,38 @@ agents need no shared network and no open ports.
   printed change and a confirmation.
 - **Scheduler.** Starts Claude Code, or another program, for each task that
   a device sends, and reports its progress and result.
-- **Several computers.** A desktop can belong to another Inbox: its requests
-  appear in the desktop's panel, and the first answer from any device decides.
+- **Several computers.** A desktop can join another Inbox with its pairing
+  text: that Inbox's requests appear in the desktop's panel, its tasks are
+  mirrored with their conversations, and the owner answers, writes to a
+  task or gives it a new one from the desktop. The first answer from any
+  device decides.
+- **Collaborators.** The owner may let another person's Inbox work with
+  named threads: see their tasks, answer requests of low risk, write to
+  tasks or submit new ones, for at most 30 days, revocable at any time.
+- **Phone wake.** Phones that fetch their messages are woken by a call that
+  carries no content when a request waits, at most once per interval.
 - **Queries.** `inbox.query/1` lets owner devices read agents, tasks,
   pending requests and messages, declare their version and fetch their
   messages.
 - **MCP server.** `notify`, `say`, `ask`, `start_task`, `report_progress`,
   `messages` and more for any MCP client.
+
+## Installation
+
+Each release offers binaries for Linux (amd64, arm64) and macOS (arm64)
+with their SHA-256 in `SHA256SUMS`, and `install.sh`, which installs the
+binary for the current user without sudo after showing its plan and
+verifying the checksum. Download it, check it, read it, then run it:
+
+```sh
+curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.0/install.sh
+curl -fLO https://github.com/ANetResearch/ANet-Inbox/releases/download/v0.3.0/SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+sh install.sh
+```
+
+See `docs/intro/install.rst` for every file it writes and every request it
+makes.
 
 ## Quick start
 

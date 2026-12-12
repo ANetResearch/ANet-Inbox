@@ -123,10 +123,43 @@ Routing
     Restores the defaults.
 
 ``anet-inbox grants [--all]``
-    Lists the grants in force (all with ``--all``).
+    Lists the grants in force (all with ``--all``): scope grants and
+    collaborator grants.
+
+``anet-inbox grants add AID --label L --thread T [--thread T]... --may view,answer,message,submit [--days N] [--yes]``
+    Makes a collaborator grant (:doc:`../topics/collaborators`) for 1 to 30
+    days (7 by default), after printing it and asking for confirmation.
 
 ``anet-inbox grants revoke ID``
     Ends a grant.
+
+Other Inboxes
+=============
+
+See :doc:`../topics/members`.
+
+``anet-inbox upstreams [list]``
+    The Inboxes this computer belongs to, owner's or another person's.
+
+``anet-inbox upstreams join TEXT``
+    Joins another Inbox of the owner's with the pairing text it shows.
+
+``anet-inbox upstreams add AID [--name N] [--peer]``
+    Records an upstream whose group this computer joined otherwise;
+    ``--peer`` for another person's Inbox that gave this computer a
+    collaborator grant.
+
+``anet-inbox upstreams remove AID``
+    Leaves an upstream and deletes its mirror.
+
+``anet-inbox upstreams hello AID``
+    Declares this Inbox to an upstream as a desktop of contract 1.1.
+
+``anet-inbox upstreams tasks [AID] [--state open|ended|all] [--refresh]``
+    Mirrored tasks; ``--refresh`` reads the upstream's list first.
+
+``anet-inbox upstreams task AID ID [--refresh]``
+    One mirrored task with its conversation.
 
 Agents
 ======

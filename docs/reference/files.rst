@@ -14,8 +14,9 @@ URLs.
 
 ``inbox.db``
     The database (SQLite): devices, messages, requests, tasks, the delivery
-    queue, pairing windows, upstreams and their messages, the routing
-    policy, grants, and the audit log. Its schema carries a version; a
+    queue, pairing windows, upstreams with their messages and mirrored
+    tasks, the routing policy, scope and collaborator grants, the phones'
+    wake counters, and the audit log. Its schema carries a version; a
     database written by an earlier version is migrated in place when the
     Inbox opens it, and the earlier version can still open the migrated
     database. Content and the audit log are kept as the routing policy's
@@ -48,7 +49,10 @@ URLs.
 
 Outside the Inbox directory, ``anet-inbox install --service`` writes
 ``~/Library/LaunchAgents/org.agentnetwork.anet-inbox.plist`` on macOS and
-``~/.config/systemd/user/anet-inbox.service`` on Linux.
+``~/.config/systemd/user/anet-inbox.service`` on Linux. ``install.sh``
+(:doc:`../intro/install`) writes ``~/.local/bin/anet-inbox`` and, on Linux,
+the same unit, keeping a different earlier one as
+``anet-inbox.service.prev``.
 
 In the anet node's data directory, ``anet-inbox install`` changes
 ``config.json`` and keeps ``config.json.anetinbox-backup`` and

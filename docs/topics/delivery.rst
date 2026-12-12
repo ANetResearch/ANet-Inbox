@@ -24,7 +24,9 @@ A device that declared ``pull`` is never called. Its entries wait in the
 queue until it fetches them with the query ``sync``; the cursor it sends
 with the next ``sync`` acknowledges what it received, and entries returned
 without acknowledgement are returned again. Entries a device never fetches
-are removed after 30 days.
+are removed after 30 days. A phone of this kind may be woken without
+content when a request or an alerting message waits for it
+(:ref:`phone-wake`).
 
 Sending
 =======

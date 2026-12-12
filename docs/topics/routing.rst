@@ -224,10 +224,11 @@ Other switches
        counts as away (0–86400); ``0`` ignores the terminal.
    * - ``phone_wake``
      - ``true``
-     - A phone may be woken by a notification without content when a
-       request or an alerting message waits for it. This version records
-       the choice and offers the hook for it; the wake itself is delivered
-       by a later version.
+     - Wake phones that fetch their messages when a request or an
+       alerting message waits for them (:ref:`phone-wake`).
+   * - ``phone_wake_every_s``
+     - 120
+     - The least seconds between two wakes of one phone (30–3600).
    * - ``retention.content_days``
      - 30
      - Days the Inbox keeps messages, decided requests and ended tasks; 0
@@ -235,6 +236,34 @@ Other switches
    * - ``retention.audit_days``
      - 90
      - Days it keeps the audit trail and ended grants; 0 keeps them.
+
+.. _phone-wake:
+
+Waking phones
+=============
+
+A phone of contract 1.1 that declared ``pull`` fetches its messages
+(:doc:`delivery`). While ``phone_wake`` is on, the Inbox sends such a phone
+the content-free wake of :ref:`wake` when a request, or a message with an
+alert (priority 1 or 2), is queued for it:
+
+* The first such message wakes the phone at once. Further ones within
+  ``phone_wake_every_s`` of that wake lead to one more wake when the
+  interval ends, and only if the phone has not fetched by then: a burst of
+  messages costs at most two wakes.
+* A message without an alert wakes nothing: priority 0, any message other
+  than a request during the phone's quiet hours, and a request delivered
+  quietly (``asks`` ``quiet``).
+* During the phone's quiet hours, a request held until they end wakes the
+  phone when they end, if it is still waiting; with ``asks`` ``deliver`` a
+  request wakes it at once. A wake left for the end of an interval that
+  falls in quiet hours is dropped unless it is for such a request.
+* Turning ``phone_wake`` off stops every wake, including those already
+  left for later. Removing a phone from the group drops its wakes.
+
+Cards, desktops, phones that receive calls and devices of contract 1.0
+are never woken. A failed wake is not repeated; the phone still fetches on
+its own schedule.
 
 .. _redaction:
 

@@ -1,5 +1,5 @@
 ============================
-ANet Inbox 0.2 documentation
+ANet Inbox 0.3 documentation
 ============================
 
 ANet Inbox connects the agents that run on a computer (Claude Code, MCP
@@ -34,7 +34,7 @@ First steps
     What the Inbox does and how it relates to the anet daemon and the devices.
 
 :doc:`intro/install`
-    Installing the Inbox beside an anet node.
+    Installing a release or building from source beside an anet node.
 
 :doc:`intro/tutorial`
     Pairing a device, sending a notice and answering a request.
@@ -53,6 +53,7 @@ Basic concepts
    topics/tasks
    topics/delivery
    topics/members
+   topics/collaborators
 
 :doc:`topics/contract`
     Contract 1.1: the capability calls and message kinds that every device
@@ -79,7 +80,12 @@ Basic concepts
     retries, receipts and retention.
 
 :doc:`topics/members`
-    Several computers: a desktop that belongs to another Inbox, and the panel.
+    Several computers: a desktop that belongs to another Inbox, the mirror
+    of its tasks, the query proxy and the panel.
+
+:doc:`topics/collaborators`
+    Collaborator grants: another person's Inbox working with named threads,
+    at most low risk, for at most 30 days.
 
 Agents
 ======

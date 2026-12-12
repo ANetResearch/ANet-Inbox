@@ -5,50 +5,132 @@ Several computers
 An owner may run an Inbox on several computers, for example on a Linux
 server where the agents work and on a Mac. The Mac's Inbox can then join the
 server's device group as a *desktop* device: the server's requests, notices
-and results reach the Mac as they reach the cards, and the owner answers them
-on whichever device is at hand. The first valid answer decides.
+and results reach the Mac as they reach the cards, the server's tasks are
+mirrored on the Mac with their conversations, and the owner answers, writes
+to a task or gives the server a new task from whichever device is at hand.
+The first valid answer decides.
+
+The Inbox whose group a computer joined is its *upstream*. A computer may
+have several upstreams; each is either another computer of the owner's or,
+through a collaborator grant (:doc:`collaborators`), another person's
+Inbox.
 
 Joining
 =======
 
+On the second computer, with the pairing text that ``anet-inbox pair``
+shows on the server:
+
+.. code-block:: sh
+
+   anet-inbox upstreams join 'anet-inbox:1;aid=...;code=...;name=Server;exp=...'
+
+The command (``POST /v1/upstreams/join``) puts the server's node on this
+node's allow list, calls the server's ``inbox.pair/1`` with the proof of the
+code (the code itself never travels), naming this computer as a desktop of
+contract 1.1 with the features ``ask``, ``result``, ``status``, ``task``,
+``question`` and ``multi``, and records the server as an upstream. From then
+on the server calls this computer's ``message.send/1`` with its messages.
+
 On a Mac with ANet Local, pasting the server's pairing text into ANet Local
-(*Contacts*, *Add agent*) registers the cards and, when an Inbox runs on the
-Mac, the Mac itself as a desktop with the features ``ask``, ``result`` and
-``status``. ANet Local then records the server as an *upstream* of the Mac's
-Inbox (``POST /v1/upstreams``) and puts the server's node on the Mac node's
-allow list, so that the server may call the Mac's ``message.send/1``.
+(*Contacts*, *Add agent*) registers the cards and the Mac as a desktop of
+contract 1.0, then records the upstream (``POST /v1/upstreams``) and edits
+the allow list itself. ``anet-inbox upstreams hello AID`` (``POST
+/v1/upstreams/{aid}/hello``) then declares the Mac's Inbox to the server as
+a desktop of contract 1.1 with the features above, so that the forms and
+task objects of 1.1 reach it.
 
 Elsewhere, the same takes two steps: on the server,
 ``anet-inbox devices add AID --kind desktop --features ask,result,status``
 with the AID of the second computer's node; on the second computer,
-``POST /v1/upstreams`` with ``{"aid": ..., "name": ...}``.
+``anet-inbox upstreams add AID --name Server``.
 
-What the member does
-====================
+``anet-inbox upstreams remove AID`` leaves an upstream: its mirror is
+deleted, what still waits to be sent to it is withdrawn, and its node
+leaves the allow list when this Inbox put it there and nothing else of the
+Inbox needs it. The server keeps the computer in its group until the owner
+removes it there.
 
-The member keeps the upstream's asks, notices and results apart from its own
-(table ``remote``):
+The mirror
+==========
 
-* An ask waits until it is answered, closed by the upstream or expired.
-* A ``close`` from the upstream marks the ask as decided and records who
-  decided it.
-* A ``status`` replaces the previous status of the same task.
+The member keeps the upstream's messages apart from its own (table
+``remote``) and keeps one entry per upstream task (table ``remote_task``):
 
-The owner's answer goes back to the upstream as a ``message.send/1`` call of
-kind ``answer`` through the delivery queue. The upstream's acknowledgement
-tells whether the answer decided the request (``accepted``) or arrived after
-another device's (``closed``, with ``by``).
+* A request waits until it is answered, closed by the upstream or expired.
+  A ``close`` from the upstream marks it as decided and records who decided
+  it.
+* A ``status``, ``text``, ``result`` or request about a task updates the
+  task's entry: thread, title, application, agent, state, latest progress,
+  result. The task's conversation is the upstream's requests, texts (the
+  agent's, and the owner's from any device that has the feature ``task``),
+  results and latest status, with what this computer sent about the task,
+  oldest first.
+* Each message sent from this computer is recorded with its outcome:
+  ``sent``, then ``delivered``, ``refused`` (with the upstream's reason) or
+  ``failed``. An answer is ``answering`` until the upstream acknowledges it,
+  then ``answered``, ``closed`` (another device decided first), ``expired``
+  or ``refused``; when it could not be delivered, the request is open again
+  and may be answered once more.
+
+The mirror holds only what the upstream sent while this computer was a
+member. To fill it, ``anet-inbox upstreams tasks AID --refresh`` reads the
+upstream's task list, and ``anet-inbox upstreams task AID ID --refresh``
+one task with its messages and open requests, both through the query proxy
+below. A request the upstream no longer lists as open is then marked
+closed. The mirror is pruned with the other content, as the routing
+policy's retention says.
+
+The owner's actions
+===================
+
+From the panel, ANet One or the command line, the owner may:
+
+* answer an upstream's request with any form of contract 1.1 (``POST
+  /v1/panel/answer`` with ``inbox``): the answer is checked against the
+  request's form here, sent through the delivery queue, and arbitrated
+  again by the upstream, whose acknowledgement says whether it decided the
+  request;
+* write to a task (``POST /v1/upstreams/{aid}/tasks/{id}/message``): the
+  upstream gives the text to the task's agent, or starts a follow-up task
+  when the task has ended and its policy allows it;
+* cancel a task (``POST /v1/upstreams/{aid}/tasks/{id}/cancel``);
+* give the upstream a new task (``POST /v1/upstreams/{aid}/tasks``), for
+  the agents of a thread, or for its default thread.
+
+Each of these is a ``message.send/1`` call to the upstream through the
+delivery queue; its outcome is recorded in the mirror as above.
+
+The query proxy
+===============
 
 An upstream is not an owner device of the member: it cannot submit tasks or
 queries to it. The member, being a device of the upstream's group, may
 query the upstream: ``POST /v1/upstreams/{aid}/query`` passes an
-``inbox.query/1`` call (for example ``{"op": "tasks"}``) through the
-member's node and returns the upstream's answer, so that a desktop
-application shows the upstream's tasks beside its own.
+``inbox.query/1`` call through the member's node and returns the upstream's
+answer, within 20 seconds. The proxy passes the operations that read:
+``tasks``, ``task``, ``pending``, ``agents``, ``messages``, ``get`` and
+``devices``. Any other operation, ``hello`` and ``sync`` included, is
+refused with ``bad_op``: the member makes those calls for its own
+membership. The upstream's refusal is returned as ``refused`` with its
+reason; an unknown upstream is refused with ``unknown_request``.
 
-A member registered as a desktop of contract 1.0, as ANet Local registers a
-Mac, receives from the upstream exactly what contract 1.0 defines; the
-fields of 1.1 reach it only after it declares 1.1 with ``hello``.
+A member registered as a desktop of contract 1.0 receives from the
+upstream exactly what contract 1.0 defines; the fields of 1.1 reach it only
+after it declares 1.1 with ``hello``.
+
+Another person's Inbox
+======================
+
+An upstream added with ``--peer`` (``"peer": true``) belongs to another
+person, who gave this computer's node a collaborator grant
+(:doc:`collaborators`). It is mirrored in the same way, but that Inbox
+decides what reaches this computer and what this computer may do: it sends
+only the threads, and answers only the queries, that its grant covers, and
+refuses the rest with ``not_owner``. An answer to it that allows high
+risk, or for longer than once, is refused here already. When its grant
+ends, its refusals of this computer's answers mark the requests
+``refused`` in the mirror.
 
 The panel
 =========
@@ -62,8 +144,9 @@ allowing a high-risk request requires ``"hold": true``, which the interface
 sets only after a press and hold. Besides ``choice``, the answer may carry
 the fields of contract 1.1 (``choices``, ``values``, ``text``, ``scope``,
 ``until``, ``auth``) and ``via``: ``panel`` by default, ``remote-control``
-for an answer relayed from a phone, which may allow at most medium risk. ``POST /v1/panel/send`` sends a one-line
-instruction to this Inbox or to an upstream.
+for an answer relayed from a phone, which may allow at most medium risk.
+``POST /v1/panel/send`` sends a one-line instruction to this Inbox or to an
+upstream.
 
 ANet Local shows the panel in its menu bar and uses the change signal to wake
 the cards on the local network, so that they fetch the request from the hub

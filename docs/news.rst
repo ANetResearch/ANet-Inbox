@@ -2,6 +2,50 @@
 Release notes
 =============
 
+0.3.0 (unreleased)
+==================
+
+Waking phones, other computers' tasks, collaborators and installation.
+
+* Phones of contract 1.1 that fetch their messages (``pull``) are woken
+  with a ``message.send/1`` call that carries no content, exactly
+  ``{"kind":"wake","n":<n>}`` (:ref:`wake`), when a request or an alerting
+  message waits for them: at most one wake per ``phone_wake_every_s``
+  (new, default 120 seconds), bursts coalesced, none for what is delivered
+  without an alert during quiet hours, a held request waking the phone
+  when its hold ends (:ref:`phone-wake`). ``phone_wake``, recorded since
+  0.2, now takes effect and stays on by default. Cards, desktops and
+  devices of contract 1.0 are never woken.
+* Another computer's tasks (:doc:`topics/members`): ``anet-inbox upstreams
+  join`` joins another Inbox of the owner's with its pairing text as a
+  desktop of contract 1.1; ``upstreams hello`` upgrades a membership made
+  as 1.0. The upstream's tasks are mirrored with their conversations, and
+  the owner answers every form of 1.1, writes to a task, cancels it or
+  gives the upstream a new task from this computer, with each outcome
+  recorded. The query proxy passes only the operations that read. New
+  local routes under ``/v1/upstreams``.
+* Collaborator grants (:doc:`topics/collaborators`): the owner lets another
+  person's Inbox see the tasks of named threads, answer their requests of
+  low risk (once), write to their tasks or give them new tasks, for at most
+  30 days, revocable at any time; made only on this computer
+  (``anet-inbox grants add``, ``POST /v1/grants``). Agents receive a
+  collaborator's words marked as untrusted input. Refusals use the
+  existing reasons; a malformed grant is ``bad_grant``.
+* Installation (:doc:`intro/install`): ``install.sh`` installs a release
+  for the current user without ``sudo``, after printing its plan and
+  asking (``--yes`` for unattended use), verifying the binary's SHA-256
+  against the release's ``SHA256SUMS``; on Linux it writes the systemd
+  user unit without enabling it. The npm package ``anet-inbox-install``
+  runs the same script on command and runs nothing when installed.
+  ``make dist`` builds the release binaries for linux/amd64, linux/arm64
+  and darwin/arm64 with their checksums, which are attached to the GitHub
+  release of the version tag.
+* Fixed: a coalesced entry (such as progress) rewritten while its earlier
+  message was being sent was marked as sent, and the newer message was
+  lost; it now stays queued and the newer message follows. The query
+  ``sync`` reads and marks entries in one transaction for the same reason.
+* The database schema moves to version 3; version 0.2 still opens it.
+
 0.2.0 (2026-12-12)
 ==================
 

@@ -3,8 +3,8 @@
 project = "ANet Inbox"
 copyright = "2026, ANet Research"
 author = "ANet Research"
-release = "0.2"
-version = "0.2"
+release = "0.3"
+version = "0.3"
 
 extensions = [
     "sphinx.ext.autosectionlabel",

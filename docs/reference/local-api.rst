@@ -64,11 +64,45 @@ answer.
      - Sends an instruction: ``{"inbox", "text"}``.
    * - ``GET /v1/upstreams``, ``POST /v1/upstreams``,
        ``POST /v1/upstreams/remove``
-     - The Inboxes this Inbox belongs to as a desktop device:
-       ``{"aid", "name"}``.
+     - The Inboxes this Inbox belongs to as a desktop device
+       (:doc:`../topics/members`): ``inboxes``, each with ``aid``,
+       ``name``, ``added`` and ``peer``; adding one takes ``{"aid", "name",
+       "peer"}`` (``peer``: another person's Inbox); removing one ``{"aid"}``.
+   * - ``POST /v1/upstreams/join``
+     - Joins another Inbox of the owner's with its pairing text:
+       ``{"text"}``. Returns the upstream.
+   * - ``POST /v1/upstreams/{aid}/hello``
+     - Declares this Inbox to an upstream as a desktop of contract 1.1;
+       returns the upstream's answer.
    * - ``POST /v1/upstreams/{aid}/query``
-     - Passes an ``inbox.query/1`` call to an upstream and returns its
-       answer (at most 20 seconds).
+     - Passes an ``inbox.query/1`` call (``tasks``, ``task``, ``pending``,
+       ``agents``, ``messages``, ``get``, ``devices``) to an upstream and
+       returns its answer (at most 20 seconds); other operations are
+       refused with ``bad_op``.
+   * - ``GET /v1/upstreams/tasks?state=S&since=T&limit=N``,
+       ``GET /v1/upstreams/{aid}/tasks?...``
+     - Mirrored tasks of every upstream, or of one: ``tasks``, newest
+       first, each with ``inbox``, ``inbox_name``, ``peer``, ``id``,
+       ``thread``, ``title``, ``app``, ``agent``, ``state``, ``progress``,
+       ``result``, ``created``, ``updated`` and ``waiting`` (the ids of its
+       open requests). ``state`` ``open`` (default), ``ended`` or ``all``;
+       ``limit`` 50 by default, at most 200.
+   * - ``POST /v1/upstreams/{aid}/tasks/refresh``
+     - Reads the upstream's task list through the query proxy into the
+       mirror; returns ``tasks``, the number read.
+   * - ``GET /v1/upstreams/{aid}/tasks/{id}?refresh=1``
+     - One mirrored task with its conversation: ``task`` and ``messages``
+       (each with ``id``, ``kind``, ``message``, ``state``, ``verdict``,
+       ``received``, ``updated``), oldest first. With ``refresh=1`` the
+       task is read from the upstream first.
+   * - ``POST /v1/upstreams/{aid}/tasks/{id}/message``
+     - The owner's text to an upstream's task: ``{"text"}``.
+   * - ``POST /v1/upstreams/{aid}/tasks/{id}/cancel``
+     - Asks an upstream to cancel a task.
+   * - ``POST /v1/upstreams/{aid}/tasks``
+     - Gives an upstream a new task: ``{"thread", "text"}`` (``thread``
+       empty: the upstream's default). The three calls above return
+       ``id`` and ``state`` ``sent``; the outcome appears in the mirror.
 
 The outcome of a request has ``state`` (``waiting``, ``allowed``,
 ``denied``, ``chosen``, ``expired``, ``cancelled``), ``expires``, and for a
@@ -150,8 +184,13 @@ The owner's tasks, policy and grants
      - The routing policy (:doc:`../topics/routing`); ``POST`` takes a JSON
        merge patch.
    * - ``GET /v1/grants?all=1``, ``POST /v1/grants/revoke``
-     - The grants in force (all with ``all=1``); revoking one:
-       ``{"id"}``.
+     - The grants in force (all with ``all=1``): scope grants and
+       collaborator grants (``kind`` ``peer``); revoking one: ``{"id"}``.
+   * - ``POST /v1/grants``
+     - Makes a collaborator grant (:doc:`../topics/collaborators`):
+       ``aid``, ``label``, ``threads``, ``may``, ``max_risk`` (0), and
+       ``days`` or ``until``. Returns the grant; refused with
+       ``bad_grant``, or ``node_unavailable`` without the node.
 
 ``GET /v1/status`` also names the contract version and features of the
 Inbox (``contract``, ``features``).
