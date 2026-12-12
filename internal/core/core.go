@@ -47,6 +47,15 @@ type Core struct {
 
 	presentUntil int64 // the owner was reported at this computer until this time
 
+	secret   []byte                    // the key of session keys (contract 1.2)
+	steps    map[string]int64          // task → when an activity was last sent as a step
+	indexing map[string]*sync.Mutex    // session → the lock of its transcript index
+	resumes  map[string]*pendingResume // session → a run started for a device, until its first turn
+
+	// Resumer starts the headless runs that resume sessions (contract 1.2);
+	// nil: sessions are not resumed.
+	Resumer Resumer
+
 	polMu   sync.RWMutex
 	pol     routing.Policy
 	budgets *routing.Budgets
@@ -67,6 +76,7 @@ func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, s
 		askWait: map[string]chan struct{}{}, taskSig: make(chan struct{}), msgSig: make(chan struct{}),
 		kick: make(chan struct{}, 1), urgent: map[string][]int64{}, panelSig: make(chan struct{}),
 		budgets: routing.NewBudgets(), loc: time.Local, wk: wakes{dev: map[string]*wakeState{}},
+		steps: map[string]int64{}, indexing: map[string]*sync.Mutex{}, resumes: map[string]*pendingResume{},
 	}
 	c.Waker = c.queueWake
 	pol, err := routing.Parse(st.Routing())
@@ -369,6 +379,11 @@ type AskRequest struct {
 	// IdleS is the time since the last input at the session's terminal, in
 	// seconds, when the caller knows it (presence, see ownerAway).
 	IdleS *int `json:"idle_s,omitempty"`
+	// Tool names the tool the request is about, and Command the exact
+	// command of Bash: an answer may allow them for the rest of the agent
+	// session (scope session, 1.2).
+	Tool    string `json:"tool,omitempty"`
+	Command string `json:"command,omitempty"`
 
 	// Contract 1.1 forms.
 	Form      string              `json:"form,omitempty"` // confirm, plan, question, multi, questions, elicitation
@@ -438,6 +453,29 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	if contract.HighRisk(a) {
 		a.Scopes = []string{contract.ScopeOnce}
 	}
+	// A request about a tool of an agent session may be allowed for the
+	// rest of the session (1.2), at most at medium risk.
+	session, tool := "", ""
+	if r.SourceRef != "" {
+		app := r.App
+		if app == "" {
+			app = appOf(r.Source)
+		}
+		session, tool = c.SessionKey(app, r.SourceRef), toolKey(r.Tool, r.Command)
+		if _, known, _ := c.st.Session(session); !known {
+			session, tool = "", "" // a run of the scheduler: its task is the scope
+		}
+	}
+	a.Scopes = slices.DeleteFunc(a.Scopes, func(s string) bool { return s == contract.ScopeSession })
+	if session != "" && tool != "" && a.Type == contract.AskApproval && !contract.HighRisk(a) {
+		if len(a.Scopes) == 0 {
+			a.Scopes = []string{contract.ScopeOnce}
+		}
+		a.Scopes = append(a.Scopes, contract.ScopeSession)
+	}
+	if len(a.Scopes) == 0 {
+		a.Scopes = nil
+	}
 	pri := contract.PriUrgent
 	var task store.Task
 	if r.TaskID != "" {
@@ -454,7 +492,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	if err := contract.Validate(&m); err != nil {
 		return store.Ask{}, err
 	}
-	if g, ok := c.grantFor(a, r.TaskID, m.Thread); ok {
+	if g, ok := c.grantFor(a, r.TaskID, m.Thread, session, tool); ok {
 		return c.granted(m, r, g)
 	}
 	app := r.App
@@ -481,7 +519,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	if answerable == 0 {
 		return store.Ask{}, fail("no_surface", "no device in the owner's group can answer this request")
 	}
-	rec := store.Ask{Msg: m, TaskID: r.TaskID, State: "waiting", Source: r.Source}
+	rec := store.Ask{Msg: withoutSession(m), TaskID: r.TaskID, State: "waiting", Source: r.Source, Session: session, ToolKey: tool}
 	if err := c.st.PutAsk(rec); err != nil {
 		return rec, err
 	}
@@ -506,7 +544,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 
 // granted records a request that a grant of the owner allows.
 func (c *Core) granted(m contract.Message, r AskRequest, g store.Grant) (store.Ask, error) {
-	rec := store.Ask{Msg: m, TaskID: r.TaskID, State: "waiting", Source: r.Source}
+	rec := store.Ask{Msg: withoutSession(m), TaskID: r.TaskID, State: "waiting", Source: r.Source}
 	if err := c.st.PutAsk(rec); err != nil {
 		return rec, err
 	}
@@ -664,6 +702,9 @@ func (c *Core) arbitrate(d store.Device, s contract.Surface, m contract.Message,
 		return ack
 	}
 	v, reason := contract.Judge(ask, m.Answer, s, now())
+	if reason == "" && v.Scope == contract.ScopeSession && !has12(d, contract.FeatSession) {
+		reason = contract.ReasonScopeNotAllowed // offered only to devices of 1.2 with session
+	}
 	if reason != "" {
 		ack.Reason = reason
 		if reason == contract.ReasonNeedsHold || reason == contract.ReasonRemoteSurface || grant != "" {
@@ -783,6 +824,12 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 			break
 		}
 		if t, ok := c.taskOf(m.ReplyTo); ok {
+			if m.Resume && m.Kind == contract.KindText && has12(d, contract.FeatResume) && t.Session != "" {
+				if a, handled := c.resume(d, t, m); handled {
+					ack = a
+					break
+				}
+			}
 			ack.Task, ack.Reason = c.toTask(t, d, m, files)
 		} else if t, ok, _ := c.st.OpenTask(m.Thread); ok && t.State == "claimed" {
 			ack.Task, ack.Reason = c.toTask(t, d, m, files)
@@ -987,8 +1034,15 @@ func (c *Core) Progress(id, state, step string) error {
 // Finish ends a task and sends its result as the routing policy allows. A
 // provisional task that never became visible ends without a message. The
 // task's grants end with it, and its progress still waiting to be sent is
-// withdrawn.
+// withdrawn. The result alerts phones only while the owner is away from
+// this computer.
 func (c *Core) Finish(id, state, text, agent string) error {
+	return c.finish(id, state, text, agent, nil)
+}
+
+// finish is Finish with the idle time of the session's terminal, when
+// known (presence).
+func (c *Core) finish(id, state, text, agent string, idle *int) error {
 	t, ok, err := c.st.Task(id)
 	if err != nil || !ok {
 		return fail("unknown_task", "no task %s", id)
@@ -1017,9 +1071,10 @@ func (c *Core) Finish(id, state, text, agent string) error {
 	if err := contract.Validate(&m); err != nil {
 		return err
 	}
-	c.st.PutMessage("", "out", m)
-	ev := map[string]string{"done": routing.EvDone, "failed": routing.EvFailed, "cancelled": routing.EvCancelled}[state]
-	_, err = c.deliver(m, spec{ev: c.taskEvent(t, routing.Lifecycle, ev)})
+	c.st.PutMessage("", "out", withoutSession(m))
+	ev := c.taskEvent(t, routing.Lifecycle, map[string]string{"done": routing.EvDone, "failed": routing.EvFailed, "cancelled": routing.EvCancelled}[state])
+	ev.Present = !c.ownerAway(t.Headless, false, idle)
+	_, err = c.deliver(m, spec{ev: ev})
 	return err
 }
 

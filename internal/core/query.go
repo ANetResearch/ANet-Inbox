@@ -63,6 +63,14 @@ func (c *Core) Query(caller string, q QueryArgs) (any, error) {
 		return c.queryTask(q.ID)
 	case "sync":
 		return c.sync(d, q.Since)
+	case "sessions":
+		return c.Sessions(d, q.State, q.Since, q.Limit)
+	case "session":
+		return c.Session(d, q.ID, int(q.Before), q.Limit)
+	case "transcript":
+		return c.Transcript(d, q.Session, q.Before, q.After, q.Limit)
+	case "entry":
+		return c.Entry(d, q.Session, q.Seq)
 	case "agents":
 		threads, err := c.st.Threads(50)
 		if err != nil {
@@ -184,7 +192,7 @@ func (c *Core) hello(caller store.Device, q contract.Query) (any, error) {
 	version := d.Contract
 	if q.Contract != "" {
 		if !contract.ValidToken(q.Contract, 8) || !strings.HasPrefix(q.Contract, "1.") {
-			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0, 1.1)")
+			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0, 1.1, 1.2)")
 		}
 		version = q.Contract
 	}

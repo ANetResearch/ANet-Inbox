@@ -34,6 +34,11 @@ type TaskRequest struct {
 	// turn a session's hooks opened), that task is shown and returned
 	// instead of a new one.
 	Attach bool `json:"attach,omitempty"`
+
+	// A turn of an agent session (set by Turn, never by a caller).
+	session, prompt, origin, promptID, from, fromName string
+	turn                                              int
+	resumed                                           *pendingResume
 }
 
 var apps = []string{contract.AppClaudeCode, contract.AppANetOne, contract.AppMCP, contract.AppCLI, contract.AppScheduler}
@@ -89,7 +94,8 @@ func (c *Core) StartTask(r TaskRequest) (t store.Task, fresh bool, err error) {
 		title = c.agent(r.Agent)
 	}
 	t = store.Task{ID: contract.NewID("t-"), Thread: r.Thread, Text: title, Title: title, State: "claimed", Source: r.Source, SourceRef: ref,
-		App: r.App, Agent: contract.Clip(c.agent(r.Agent), contract.MaxNameBytes), Headless: r.Headless, Provisional: r.Provisional}
+		App: r.App, Agent: contract.Clip(c.agent(r.Agent), contract.MaxNameBytes), Headless: r.Headless, Provisional: r.Provisional,
+		Session: r.session, Turn: r.turn, Prompt: r.prompt, PromptOrigin: r.origin, PromptID: r.promptID, From: r.from, Origin: r.fromName}
 	if t.Provisional {
 		after := r.VisibleAfter
 		if after <= 0 {
@@ -102,8 +108,14 @@ func (c *Core) StartTask(r TaskRequest) (t store.Task, fresh bool, err error) {
 	}
 	t, _, _ = c.st.Task(t.ID)
 	c.st.Audit(t.ID, "task_started", map[string]any{"thread": t.Thread, "app": t.App, "source": t.Source, "provisional": t.Provisional})
+	if t.Session != "" {
+		c.startedTurn(t.Session, t)
+	}
 	if !t.Provisional {
 		c.announce(t, "")
+	}
+	if r.resumed != nil {
+		r.resumed.turn <- t.ID
 	}
 	return t, true, nil
 }
@@ -162,6 +174,9 @@ func (c *Core) announce(t store.Task, which string) {
 	c.deliver(m, sp)
 }
 
+// maxSteps is the number of milestones a task keeps.
+const maxSteps = 50
+
 // TaskStatus records and routes a status of a task. Ev "" is a 1.0
 // progress report: a milestone while running, waiting when the state is
 // waiting.
@@ -205,6 +220,9 @@ func (c *Core) TaskStatus(id string, st contract.Status) error {
 		t = c.promote(t) // announces the start, then the milestone follows
 	}
 	c.st.SetTaskProgress(id, st)
+	if st.Ev == contract.EvMilestone && st.Step != "" {
+		c.st.AddTaskStep(id, store.Step{Step: st.Step, N: st.N, Of: st.Of, At: now()}, maxSteps)
+	}
 	if st.Ev == contract.EvStarted {
 		c.announce(t, "")
 		return nil
@@ -236,7 +254,7 @@ func (c *Core) Say(id, text string, pri *int) (string, error) {
 	if err := contract.Validate(&m); err != nil {
 		return "", err
 	}
-	c.st.PutMessage("", "out", m)
+	c.st.PutMessage("", "out", withoutSession(m))
 	ev := c.taskEvent(t, routing.Conversation, routing.EvAgent)
 	ev.Pri = m.Priority()
 	_, err = c.deliver(m, spec{ev: ev})

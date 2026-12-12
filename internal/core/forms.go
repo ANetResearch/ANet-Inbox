@@ -86,32 +86,40 @@ func (c *Core) shapeForm(r *AskRequest) {
 // grantFor returns the owner's grant that allows a request without asking:
 // a plain approval (no form, or confirm) that is not high risk, of a
 // category, matched by a grant for its task or a timed grant for its
-// thread.
-func (c *Core) grantFor(a *contract.Ask, taskID, thread string) (store.Grant, bool) {
-	if a.Type != contract.AskApproval || (a.Form != "" && a.Form != contract.FormConfirm) || contract.HighRisk(a) || a.Category == "" {
+// thread; or (1.2) the same tool of the same agent session (Bash: the same
+// command), matched by a grant for the rest of the session.
+func (c *Core) grantFor(a *contract.Ask, taskID, thread, session, tool string) (store.Grant, bool) {
+	if a.Type != contract.AskApproval || (a.Form != "" && a.Form != contract.FormConfirm) || contract.HighRisk(a) {
 		return store.Grant{}, false
 	}
-	g, ok, err := c.st.MatchGrant(taskID, thread, a.Category, a.Risk, now(), "", "")
+	if a.Category == "" && (session == "" || tool == "") {
+		return store.Grant{}, false
+	}
+	g, ok, err := c.st.MatchGrant(taskID, thread, a.Category, a.Risk, now(), session, tool)
 	if err != nil || !ok {
 		return store.Grant{}, false
 	}
 	return g, true
 }
 
-// putGrant records the grant an answer with scope task or timed gives.
+// putGrant records the grant an answer with scope task, timed or session
+// gives.
 func (c *Core) putGrant(a store.Ask, d store.Device) string {
 	ask := a.Msg.Ask
-	if a.State != "allowed" || (a.Scope != contract.ScopeTask && a.Scope != contract.ScopeTimed) {
+	if a.State != "allowed" || (a.Scope != contract.ScopeTask && a.Scope != contract.ScopeTimed && a.Scope != contract.ScopeSession) {
 		return ""
 	}
-	if a.Scope == contract.ScopeTask && a.TaskID == "" {
+	if a.Scope == contract.ScopeTask && a.TaskID == "" || a.Scope == contract.ScopeSession && (a.Session == "" || a.ToolKey == "") {
 		return ""
 	}
 	g := store.Grant{ID: contract.NewID("g-"), Kind: "scope", Scope: a.Scope, Thread: a.Msg.Thread, Category: ask.Category, MaxRisk: ask.Risk,
 		AskID: a.Msg.ID, ByAID: d.AID, ByName: d.Name, Created: now()}
-	if a.Scope == contract.ScopeTask {
+	switch a.Scope {
+	case contract.ScopeTask:
 		g.TaskID = a.TaskID
-	} else {
+	case contract.ScopeSession:
+		g.Session, g.ToolKey = a.Session, a.ToolKey
+	default:
 		g.Until = a.Until
 	}
 	if err := c.st.PutGrant(g); err != nil {

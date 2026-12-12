@@ -37,6 +37,12 @@ type Turn struct {
 	Deliver bool        `json:"deliver,omitempty"`
 	Plan    *PlanUpdate `json:"plan,omitempty"`
 	IdleS   *int        `json:"idle_s,omitempty"` // seconds since the last input at the session's terminal, when known
+
+	// Contract 1.2: what the hooks know of the session.
+	Transcript string `json:"transcript,omitempty"` // the agent's transcript file
+	Cwd        string `json:"cwd,omitempty"`        // the session's working directory
+	PromptID   string `json:"prompt_id,omitempty"`  // start: the agent's id of the prompt
+	Activity   string `json:"activity,omitempty"`   // deliver: the tool the agent ran, "Name: label"
 }
 
 // TurnResult is the task of a turn and the owner's messages taken for it.
@@ -85,6 +91,7 @@ func (c *Core) Turn(tr Turn) (TurnResult, error) {
 		tr.Source = "local"
 	}
 	ref := hashRef(tr.Source, tr.SourceRef)
+	key := c.touchSession(tr, ref)
 	open, ok, err := c.st.AgentTask(tr.Source, ref)
 	if err != nil {
 		return TurnResult{}, err
@@ -101,8 +108,9 @@ func (c *Core) Turn(tr Turn) (TurnResult, error) {
 		t := open
 		if !ok {
 			c.st.Delete(sessionEndedKey(tr.Source, ref)) // a resumed session
-			if t, _, err = c.StartTask(TaskRequest{Thread: tr.Thread, Agent: tr.Agent, App: tr.App, Source: tr.Source, Title: promptTitle(tr.Title),
-				SourceRef: tr.SourceRef, Headless: tr.Headless, Provisional: true}); err != nil {
+			req := TaskRequest{Thread: tr.Thread, Agent: tr.Agent, App: tr.App, Source: tr.Source, SourceRef: tr.SourceRef, Headless: tr.Headless, Provisional: true}
+			c.sessionTurn(key, tr, &req)
+			if t, _, err = c.StartTask(req); err != nil {
 				return TurnResult{}, err
 			}
 		}
@@ -112,6 +120,9 @@ func (c *Core) Turn(tr Turn) (TurnResult, error) {
 		}
 		return res, nil
 	case "deliver":
+		if tr.Activity != "" {
+			c.recordActivity(key, open, ok, tr.Activity)
+		}
 		return TurnResult{Task: open, Inbound: take()}, nil
 	case "plan":
 		if ok && tr.Plan != nil {
@@ -128,8 +139,11 @@ func (c *Core) Turn(tr Turn) (TurnResult, error) {
 		return TurnResult{}, fail("bad_turn", "event is start, stop, fail, interrupt, end, idle, deliver, plan or attention")
 	}
 	if tr.Event == "end" {
-		// Messages to the session's ended turns are no longer held for it.
+		// Messages to the session's ended turns are no longer held for it,
+		// and the grants for the rest of the session end.
 		c.st.Set(sessionEndedKey(tr.Source, ref), strconv.FormatInt(now(), 10))
+		c.st.EndSession(key)
+		c.st.RevokeSessionGrants(key)
 	}
 	if !ok {
 		return TurnResult{}, nil
@@ -159,7 +173,7 @@ func (c *Core) Turn(tr Turn) (TurnResult, error) {
 	if state == "cancelled" {
 		c.withdrawAsks(open.ID)
 	}
-	if err := c.Finish(open.ID, state, text, ""); err != nil {
+	if err := c.finish(open.ID, state, text, "", tr.IdleS); err != nil {
 		return TurnResult{Task: open}, err
 	}
 	t, _, _ := c.st.Task(open.ID)

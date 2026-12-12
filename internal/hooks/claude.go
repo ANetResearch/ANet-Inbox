@@ -36,6 +36,7 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/internal/paths"
 	"github.com/ANetResearch/ANet-Inbox/internal/risk"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
+	"github.com/ANetResearch/ANet-Inbox/internal/transcript"
 )
 
 // Source names the Inbox's Claude Code hooks as the source of tasks and
@@ -46,6 +47,8 @@ const Source = "hook:claude"
 // Code 2.1.339).
 type Input struct {
 	SessionID        string          `json:"session_id"`
+	TranscriptPath   string          `json:"transcript_path"` // the session's transcript (JSON lines)
+	PromptID         string          `json:"prompt_id"`       // the prompt of the turn (Claude Code 2.1.100 and later)
 	Cwd              string          `json:"cwd"`
 	Event            string          `json:"hook_event_name"`
 	PermissionMode   string          `json:"permission_mode"`
@@ -198,6 +201,7 @@ func (h handler) idleS() *int {
 func (h handler) turn(ev core.Turn, timeout time.Duration) []store.Input {
 	ev.Source, ev.SourceRef, ev.TaskID = Source, h.in.SessionID, taskID()
 	ev.App, ev.Thread, ev.Agent, ev.Headless = contract.AppClaudeCode, h.thread(), agentName(), headless()
+	ev.Transcript, ev.Cwd, ev.PromptID = h.in.TranscriptPath, h.in.Cwd, h.in.PromptID
 	if ev.SourceRef == "" && ev.TaskID == "" {
 		return nil
 	}
@@ -292,6 +296,16 @@ func (h handler) permission() {
 	}
 	req := h.baseAsk()
 	req.Text, req.Risk, req.Category, req.Reason, req.Detail = r.Summary, r.Risk, r.Category, r.Reason, detail
+	// The tool and, for Bash, the exact command: an answer may allow them
+	// for the rest of the session (scope session).
+	req.Tool = in.ToolName
+	if in.ToolName == "Bash" {
+		var b struct {
+			Command string `json:"command"`
+		}
+		json.Unmarshal(in.ToolInput, &b)
+		req.Command = b.Command
+	}
 	res, err := h.ask(req)
 	if err != nil {
 		h.logf("%v", err)
@@ -305,12 +319,23 @@ func (h handler) permission() {
 	case "allowed":
 		h.decide("allow", "")
 	case "denied":
-		h.decide("deny", "The owner denied this on "+res.By+".")
+		h.decide("deny", denial(res))
 	case "expired", "cancelled":
 		if headless() {
 			h.decide("deny", "No answer before the request expired; treated as denied.")
 		}
 	}
+}
+
+// denial is the reason Claude receives for a denial: who denied it and the
+// owner's note, when the answer has one. A PermissionRequest hook returns
+// it as decision.message, a PreToolUse hook as permissionDecisionReason.
+func denial(res localapi.AskResult) string {
+	text := "The owner denied this on " + res.By + "."
+	if note := strings.Join(strings.Fields(res.Text), " "); note != "" {
+		text += " Note from the owner: " + contract.Clip(note, 500)
+	}
+	return text
 }
 
 func (h handler) preToolUse(decision, reason string, updated any) {
@@ -627,17 +652,20 @@ func distinct(ls []string) bool {
 // prompt: UserPromptSubmit. A turn starts; with --messages, the owner's
 // messages held since the last turn reach Claude with the prompt.
 func (h handler) prompt() {
-	// Only the start of the prompt is needed: the title is its first line.
-	ins := h.turn(core.Turn{Event: "start", Title: contract.Clip(h.in.Prompt, 2048), Deliver: h.messages}, 3*time.Second)
+	// Only the start of the prompt is needed: the title is its first line,
+	// and the Inbox keeps at most 1000 bytes of it, masked.
+	ins := h.turn(core.Turn{Event: "start", Title: contract.Clip(h.in.Prompt, 16<<10), Deliver: h.messages}, 3*time.Second)
 	if len(ins) > 0 {
 		h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "additionalContext": ownerText(ins)}})
 	}
 }
 
 // post: PostToolUse (profile messages). The owner's messages reach Claude
-// with the tool's result.
+// with the tool's result, and the tool becomes the session's latest
+// activity.
 func (h handler) post() {
-	if ins := h.turn(core.Turn{Event: "deliver"}, 2*time.Second); len(ins) > 0 {
+	act := transcript.Activity(h.in.ToolName, h.in.ToolInput, h.in.Cwd)
+	if ins := h.turn(core.Turn{Event: "deliver", Activity: act}, 2*time.Second); len(ins) > 0 {
 		h.emit(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PostToolUse", "additionalContext": ownerText(ins)}})
 	}
 }
@@ -741,7 +769,7 @@ func (h handler) notification() {
 // last message as its result.
 func (h handler) stop() {
 	text := contract.Clip(strings.Join(strings.Fields(h.in.LastAssistantMessage), " "), 1500)
-	ins := h.turn(core.Turn{Event: "stop", Text: text, Deliver: h.messages}, 5*time.Second)
+	ins := h.turn(core.Turn{Event: "stop", Text: text, Deliver: h.messages, IdleS: h.idleS()}, 5*time.Second)
 	if len(ins) > 0 {
 		h.emit(map[string]any{"decision": "block", "reason": ownerText(ins)})
 	}

@@ -118,6 +118,11 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 				msg.Task = &t
 			}
 		}
+		if msg.Task != nil && msg.Task.Prompt != "" && !pol.Access(routeDevice(d)).Prompts {
+			t := *msg.Task
+			t.Prompt = "" // the owner's switch prompts
+			msg.Task = &t
+		}
 		out, ok := contract.Shape(msg, receiver(d), tx)
 		if !ok {
 			continue
@@ -227,8 +232,19 @@ func (c *Core) taskEvent(t store.Task, class, ev string) routing.Event {
 
 // taskObject is the task object of contract 1.1 for messages about t.
 func (c *Core) taskObject(t store.Task) *contract.Task {
-	return &contract.Task{Title: contract.Clip(c.titleOf(t), contract.MaxTitleBytes), App: t.App, From: t.Origin,
+	o := &contract.Task{Title: contract.Clip(c.titleOf(t), contract.MaxTitleBytes), App: t.App, From: t.Origin,
 		Host: contract.Clip(c.cfg.Name, contract.MaxNameBytes), Started: t.Created, After: t.After}
+	if t.Session != "" {
+		// 1.2: for receivers with the feature session (contract.Shape).
+		o.Session, o.Turn, o.Origin = t.Session, t.Turn, t.PromptOrigin
+		if o.Origin == "" {
+			o.Origin = contract.OriginOwner
+		}
+		if o.Origin == contract.OriginOwner {
+			o.Prompt = t.Prompt
+		}
+	}
+	return o
 }
 
 func (c *Core) titleOf(t store.Task) string {

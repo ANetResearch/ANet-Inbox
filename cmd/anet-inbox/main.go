@@ -75,6 +75,10 @@ Usage:
                                    change it, for example quiet.card.on=false,
                                    classes.card.progress=true, card_budget.alerting=10
   anet-inbox routing reset         restore the defaults
+  anet-inbox policy                the session switches, for the Inbox and each device
+  anet-inbox policy set KEY VALUE [--class card|phone|desktop | --device NAME]
+                                   sessions, prompts, transcripts (off|compact),
+                                   transcripts_tool_output, resume; null restores the default
   anet-inbox grants [--all]        the owner's grants: scope grants (allow for a task or a
                                    time) and collaborator grants
   anet-inbox grants add AID --label L --thread T [--thread T]... --may view,answer,message,submit
@@ -88,7 +92,7 @@ Usage:
                                    record an upstream (--peer: another person's Inbox
                                    that gave this computer a collaborator grant)
   anet-inbox upstreams remove AID  leave it and drop its mirror
-  anet-inbox upstreams hello AID   declare this Inbox to it as a member of contract 1.1
+  anet-inbox upstreams hello AID   declare this Inbox to it as a member (contract 1.2)
   anet-inbox upstreams tasks [AID] [--state open|ended|all] [--refresh]
   anet-inbox upstreams task AID ID [--refresh]
                                    a mirrored task with its conversation
@@ -146,6 +150,8 @@ func main() {
 		err = devices(lay, args)
 	case "routing":
 		err = routingCmd(lay, args)
+	case "policy":
+		err = policyCmd(lay, args)
 	case "grants":
 		err = grantsCmd(lay, args)
 	case "upstreams":
@@ -236,6 +242,13 @@ func serve(lay paths.Layout) error {
 		return err
 	}
 	cx := ctx()
+	// Sessions resumed from a device (contract 1.2) run under the
+	// scheduler's settings, when there are any; the switch resume decides.
+	var sched paths.Scheduler
+	if cfg.Scheduler != nil {
+		sched = *cfg.Scheduler
+	}
+	c.Resumer = scheduler.NewResumer(cx, c, sched, logf)
 	go http.Serve(svcLn, service.Handler(c, func() string { return token }))
 	srv := &http.Server{Handler: localapi.Handler(c)}
 	go srv.Serve(localLn)

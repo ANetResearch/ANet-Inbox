@@ -18,7 +18,7 @@ func TestOwnerMessagesReachTheSession(t *testing.T) {
 	start := hookTurn("start", "sess-1")
 	start.Title = "<task-notification>\nRelease 0.6\nwith notes"
 	tr, err := c.Turn(start)
-	if err != nil || tr.Task.Title != "Release 0.6" || !tr.Task.Provisional {
+	if err != nil || tr.Task.Title != "Background task finished" || tr.Task.PromptOrigin != contract.OriginSystem || tr.Task.Prompt != "" || !tr.Task.Provisional {
 		t.Fatalf("start %+v %v", tr.Task, err)
 	}
 	// A text from the card to the thread reaches the open turn.
