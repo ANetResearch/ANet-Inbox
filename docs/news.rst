@@ -2,7 +2,7 @@
 Release notes
 =============
 
-0.3.2 (unreleased)
+0.3.2 (2026-12-12)
 ==================
 
 Contract 1.2: sessions, prompts, compact transcripts and resumption.
