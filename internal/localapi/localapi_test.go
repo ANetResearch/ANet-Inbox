@@ -181,3 +181,50 @@ func TestPanelAnswerOfContract10(t *testing.T) {
 		t.Fatalf("question result %v", out)
 	}
 }
+
+func TestUpstreamRoutes(t *testing.T) {
+	srv, c := server(t)
+	up := "bafyrei" + strings.Repeat("u", 52)
+	if code, out := do(t, srv, "POST", "/v1/upstreams", `{"aid":"`+up+`","name":"Server"}`); code != 200 {
+		t.Fatalf("add %d %v", code, out)
+	}
+	obj := &contract.Task{Title: "Build", App: "claude-code", Host: "Server"}
+	c.Receive(up, contract.Message{ID: "m-s1", Kind: contract.KindStatus, At: time.Now().Unix(), ReplyTo: "t-1", Thread: "claude:x",
+		Status: &contract.Status{State: "running", Ev: contract.EvStarted}, Task: obj}, nil)
+	code, out := do(t, srv, "GET", "/v1/upstreams/tasks", "")
+	tasks, _ := out["tasks"].([]any)
+	if code != 200 || len(tasks) != 1 || tasks[0].(map[string]any)["inbox_name"] != "Server" {
+		t.Fatalf("all %d %v", code, out)
+	}
+	if code, out := do(t, srv, "GET", "/v1/upstreams/"+up+"/tasks?state=all", ""); code != 200 || len(out["tasks"].([]any)) != 1 {
+		t.Fatalf("one %d %v", code, out)
+	}
+	code, out = do(t, srv, "GET", "/v1/upstreams/"+up+"/tasks/t-1", "")
+	if task, _ := out["task"].(map[string]any); code != 200 || task["title"] != "Build" || len(out["messages"].([]any)) != 1 {
+		t.Fatalf("detail %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/upstreams/"+up+"/tasks/t-1/message", `{"text":"Also test it."}`); code != 200 || out["state"] != "sent" {
+		t.Fatalf("message %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/upstreams/"+up+"/tasks/t-1/cancel", ``); code != 200 || out["state"] != "sent" {
+		t.Fatalf("cancel %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/upstreams/"+up+"/tasks", `{"thread":"sched:x","text":"Run it"}`); code != 200 || out["state"] != "sent" {
+		t.Fatalf("submit %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/upstreams/"+up+"/query", `{"op":"hello"}`); code != 422 || out["error"] != "bad_op" {
+		t.Fatalf("proxy hello %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/upstreams/join", `{"text":"anet-inbox:1;aid=x"}`); code != 422 || out["error"] != "bad_pair" {
+		t.Fatalf("join %d %v", code, out)
+	}
+	if code, out := do(t, srv, "GET", "/v1/upstreams/"+cardAID+"/tasks", ""); code != 422 || out["error"] != contract.ReasonUnknown {
+		t.Fatalf("not an upstream %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/upstreams/remove", `{"aid":"`+up+`"}`); code != 200 {
+		t.Fatalf("remove %d %v", code, out)
+	}
+	if code, out := do(t, srv, "GET", "/v1/upstreams/tasks", ""); code != 200 || len(out["tasks"].([]any)) != 0 {
+		t.Fatalf("after remove %d %v", code, out)
+	}
+}

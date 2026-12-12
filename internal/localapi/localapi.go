@@ -259,15 +259,33 @@ func Handler(c *core.Core) http.Handler {
 		var req struct {
 			AID  string `json:"aid"`
 			Name string `json:"name"`
+			Peer bool   `json:"peer"`
 		}
 		if !decode(w, r, &req) {
 			return
 		}
-		if err := c.AddUpstream(req.AID, req.Name); err != nil {
+		if err := c.AddUpstream(req.AID, req.Name, req.Peer); err != nil {
 			fail(w, err)
 			return
 		}
 		reply(w, map[string]any{"ok": true})
+	})
+
+	// Join another Inbox of the owner's as a desktop of contract 1.1, with
+	// the pairing text it shows ("Add a computer").
+	mux.HandleFunc("POST /v1/upstreams/join", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Text string `json:"text"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		u, err := c.JoinUpstream(r.Context(), req.Text)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, u)
 	})
 
 	mux.HandleFunc("POST /v1/upstreams/remove", func(w http.ResponseWriter, r *http.Request) {
@@ -300,9 +318,108 @@ func Handler(c *core.Core) http.Handler {
 		w.Write(out)
 	})
 
+	upstreamRoutes(mux, c)
 	agentRoutes(mux, c)
 	ownerRoutes(mux, c)
 	return mux
+}
+
+// upstreamRoutes serve the mirror of the upstream Inboxes: their tasks and
+// each task's conversation, and the owner's actions on them.
+func upstreamRoutes(mux *http.ServeMux, c *core.Core) {
+	// Declare this Inbox to an upstream as a member of contract 1.1.
+	mux.HandleFunc("POST /v1/upstreams/{aid}/hello", func(w http.ResponseWriter, r *http.Request) {
+		out, err := c.HelloUpstream(r.Context(), r.PathValue("aid"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(out)
+	})
+
+	tasks := func(w http.ResponseWriter, r *http.Request, inbox string) {
+		q := r.URL.Query()
+		since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		ts, err := c.UpstreamTasks(inbox, q.Get("state"), since, limit)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"tasks": ts})
+	}
+	// The mirrored tasks of every upstream, or of one.
+	mux.HandleFunc("GET /v1/upstreams/tasks", func(w http.ResponseWriter, r *http.Request) { tasks(w, r, "") })
+	mux.HandleFunc("GET /v1/upstreams/{aid}/tasks", func(w http.ResponseWriter, r *http.Request) { tasks(w, r, r.PathValue("aid")) })
+
+	// Read the upstream's task list through the query proxy into the mirror.
+	mux.HandleFunc("POST /v1/upstreams/{aid}/tasks/refresh", func(w http.ResponseWriter, r *http.Request) {
+		n, err := c.RefreshUpstreamTasks(r.Context(), r.PathValue("aid"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"tasks": n})
+	})
+
+	// A mirrored task with its conversation; ?refresh=1 reads it from the
+	// upstream first.
+	mux.HandleFunc("GET /v1/upstreams/{aid}/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var td core.MirrorDetail
+		var err error
+		if r.URL.Query().Get("refresh") == "1" {
+			td, err = c.RefreshUpstreamTask(r.Context(), r.PathValue("aid"), r.PathValue("id"))
+		} else {
+			td, err = c.UpstreamTask(r.PathValue("aid"), r.PathValue("id"))
+		}
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, td)
+	})
+
+	mux.HandleFunc("POST /v1/upstreams/{aid}/tasks/{id}/message", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Text string `json:"text"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		id, err := c.SendToUpstreamTask(r.PathValue("aid"), r.PathValue("id"), req.Text)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id, "state": "sent"})
+	})
+
+	mux.HandleFunc("POST /v1/upstreams/{aid}/tasks/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		id, err := c.CancelUpstreamTask(r.PathValue("aid"), r.PathValue("id"))
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id, "state": "sent"})
+	})
+
+	// A new task for the agents of a thread of the upstream.
+	mux.HandleFunc("POST /v1/upstreams/{aid}/tasks", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Thread string `json:"thread"`
+			Text   string `json:"text"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		id, err := c.SubmitUpstreamTask(r.PathValue("aid"), req.Thread, req.Text)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, map[string]any{"id": id, "state": "sent"})
+	})
 }
 
 // agentRoutes are the agent side of contract 1.1: tasks an agent declares,

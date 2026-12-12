@@ -13,13 +13,30 @@ import (
 
 // This file is the other side of the device group: this machine as a
 // desktop device of other Inboxes ("upstreams"), for example a Mac that
-// belongs to the Inbox of a Linux server. Their asks, notices and results
-// arrive through message.send/1 and wait for the owner in the panel (the
-// menu bar of ANet Local, or ANet One); the owner's answers go back as
-// message.send/1 calls. The same panel shows this Inbox's own requests.
+// belongs to the Inbox of a Linux server. Their asks, notices, texts,
+// statuses and results arrive through message.send/1; they wait for the
+// owner in the panel (the menu bar of ANet Local, or ANet One), and their
+// tasks are mirrored with each task's conversation. The owner's answers,
+// messages, cancellations and new tasks go back as message.send/1 calls;
+// the upstream's own history is read through inbox.query/1 (the query
+// proxy). The same panel shows this Inbox's own requests.
+//
+// An upstream of the owner (another computer of the owner's) counts this
+// machine as an owner desktop. An upstream marked peer belongs to another
+// person, who gave this machine a collaborator grant: that Inbox decides
+// what this machine may see and do, and this machine never sends it an
+// answer that allows high risk or for longer than once.
 
-// AddUpstream records an Inbox whose device group this machine joined.
-func (c *Core) AddUpstream(aid, name string) error {
+// MemberFeatures are the features this Inbox declares when it joins an
+// upstream's group as a desktop of contract 1.1.
+var MemberFeatures = []string{contract.FeatAsk, contract.FeatResult, contract.FeatStatus, contract.FeatTask, contract.FeatQuestion, contract.FeatMulti}
+
+// AddUpstream records an Inbox whose device group this machine joined
+// (peer: an Inbox of another person, through a collaborator grant), and
+// puts it on the node's allow list so that it may call message.send/1
+// here. When the node cannot be reached, the upstream is recorded all the
+// same (ANet Local, for one, edits the allow list itself).
+func (c *Core) AddUpstream(aid, name string, peer bool) error {
 	if !contract.ValidAID(aid) {
 		return fail("bad_aid", "not an AID: %s", aid)
 	}
@@ -29,23 +46,137 @@ func (c *Core) AddUpstream(aid, name string) error {
 	if name == "" {
 		name = short(aid)
 	}
-	if err := c.st.PutUpstream(store.Upstream{AID: aid, Name: contract.Clip(name, 32)}); err != nil {
+	u := store.Upstream{AID: aid, Name: contract.Clip(name, 32), Peer: peer}
+	if already, err := c.node.Allowed(aid); err != nil {
+		c.logf("the node is not reachable; %s stays off its allow list: %v", short(aid), err)
+	} else if !already {
+		if err := c.node.AllowPeer(aid); err != nil {
+			c.logf("allow %s: %v", short(aid), err)
+		} else {
+			u.AllowedByUs = true
+		}
+	}
+	if err := c.st.PutUpstream(u); err != nil {
 		return err
 	}
-	c.logf("member of the Inbox %s (%s)", name, short(aid))
+	c.st.Audit(aid, "upstream_added", map[string]any{"name": u.Name, "peer": peer})
+	c.logf("member of the Inbox %s (%s)%s", u.Name, short(aid), map[bool]string{true: " as a collaborator", false: ""}[peer])
 	c.bumpPanel()
 	return nil
 }
 
-// RemoveUpstream forgets an upstream Inbox.
+// RemoveUpstream forgets an upstream Inbox with its mirror, and takes it
+// off the node's allow list when this Inbox put it there and nothing else
+// of the Inbox needs it.
 func (c *Core) RemoveUpstream(aid string) error {
-	err := c.st.RemoveUpstream(aid)
+	u, ok, err := c.st.Upstream(aid)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fail(contract.ReasonUnknown, "no Inbox %s among this machine's upstreams", aid)
+	}
+	if err := c.st.RemoveUpstream(aid); err != nil {
+		return err
+	}
+	if u.AllowedByUs && !c.needsPeer(aid) {
+		if err := c.node.RemovePeer(aid); err != nil {
+			c.logf("remove %s from the allow list: %v", short(aid), err)
+		}
+	}
+	c.st.Audit(aid, "upstream_removed", nil)
 	c.bumpPanel()
-	return err
+	return nil
+}
+
+// needsPeer reports whether an AID is still on the allow list for the
+// Inbox's own sake: a device of the group, or an upstream.
+func (c *Core) needsPeer(aid string) bool {
+	if _, ok, _ := c.st.Device(aid); ok {
+		return true
+	}
+	if _, ok, _ := c.st.Upstream(aid); ok {
+		return true
+	}
+	return false
 }
 
 // Upstreams lists the upstream Inboxes.
 func (c *Core) Upstreams() ([]store.Upstream, error) { return c.st.Upstreams() }
+
+// JoinUpstream joins the device group of another of the owner's Inboxes
+// with its pairing text (shown by `anet-inbox pair` there): it calls that
+// Inbox's inbox.pair/1 with the proof of the code, naming this Inbox as a
+// desktop of contract 1.1 with MemberFeatures, and records it as an
+// upstream. The other Inbox is put on the node's allow list first, so that
+// its first messages are not refused.
+func (c *Core) JoinUpstream(ctx context.Context, text string) (store.Upstream, error) {
+	p, err := contract.ParsePairText(text)
+	if err != nil {
+		return store.Upstream{}, fail("bad_pair", "%v", err)
+	}
+	if p.AID == c.self {
+		return store.Upstream{}, fail("bad_pair", "the pairing text is this Inbox's own")
+	}
+	if p.Exp > 0 && now() > p.Exp {
+		return store.Upstream{}, fail("no_window", "the pairing text has expired; open a new pairing window on the other computer")
+	}
+	already, err := c.node.Allowed(p.AID)
+	if err != nil {
+		return store.Upstream{}, fail("node_unavailable", "%v", err)
+	}
+	if !already {
+		if err := c.node.AllowPeer(p.AID); err != nil {
+			return store.Upstream{}, fail("node_refused", "%v", err)
+		}
+	}
+	undo := func() {
+		if !already && !c.needsPeer(p.AID) {
+			c.node.RemovePeer(p.AID)
+		}
+	}
+	lim := contract.DefaultLimits(contract.DeviceDesktop)
+	args := contract.PairArgs{Proof: contract.PairProof(p.Code, c.self, p.AID), Devices: []contract.PairDevice{{
+		AID: c.self, Kind: contract.DeviceDesktop, Name: c.cfg.Name, Features: MemberFeatures, Limits: &lim, Contract: contract.Version}}}
+	raw, err := c.call(ctx, p.AID, contract.CapPair, args)
+	if err != nil {
+		undo()
+		return store.Upstream{}, err
+	}
+	var reply contract.PairReply
+	if json.Unmarshal(raw, &reply) != nil || !reply.OK {
+		undo()
+		return store.Upstream{}, fail("refused", "the other Inbox did not accept the pairing: %s", contract.Clip(string(raw), 200))
+	}
+	name := reply.Inbox.Name
+	if name == "" {
+		name = p.Name
+	}
+	if name == "" {
+		name = short(p.AID)
+	}
+	u := store.Upstream{AID: p.AID, Name: contract.Clip(name, 32), AllowedByUs: !already}
+	if err := c.st.PutUpstream(u); err != nil {
+		return u, err
+	}
+	c.st.Audit(p.AID, "upstream_joined", map[string]any{"name": u.Name, "contract": reply.Inbox.Contract})
+	c.logf("joined the device group of the Inbox %s (%s)", u.Name, short(p.AID))
+	c.bumpPanel()
+	u, _, _ = c.st.Upstream(p.AID)
+	return u, nil
+}
+
+// HelloUpstream declares this Inbox to an upstream as a desktop of contract
+// 1.1 with MemberFeatures (inbox.query/1 hello), for a membership made by
+// a program that registered it as contract 1.0. It returns the upstream's
+// answer.
+func (c *Core) HelloUpstream(ctx context.Context, aid string) (json.RawMessage, error) {
+	if _, ok, err := c.st.Upstream(aid); err != nil || !ok {
+		return nil, fail(contract.ReasonUnknown, "no Inbox %s among this machine's upstreams", aid)
+	}
+	lim := contract.DefaultLimits(contract.DeviceDesktop)
+	return c.call(ctx, aid, contract.CapQuery, contract.Query{Op: "hello", Contract: contract.Version, Features: MemberFeatures, Limits: &lim})
+}
 
 // fromUpstream takes a message from an upstream Inbox.
 func (c *Core) fromUpstream(u store.Upstream, m contract.Message) (contract.Ack, error) {
@@ -60,6 +191,7 @@ func (c *Core) fromUpstream(u store.Upstream, m contract.Message) (contract.Ack,
 		} else if fresh {
 			c.logf("ask %s from the Inbox %s: %s", m.ID, u.Name, contract.Clip(m.Text, 60))
 		}
+		c.mirror(u, m)
 	case contract.KindClose:
 		if m.Close != nil {
 			v, _ := json.Marshal(m.Close)
@@ -70,19 +202,60 @@ func (c *Core) fromUpstream(u store.Upstream, m contract.Message) (contract.Ack,
 	case contract.KindNotice, contract.KindResult, contract.KindStatus, contract.KindText, contract.KindVoice, contract.KindQuick:
 		if m.Kind == contract.KindStatus {
 			// Progress replaces the previous status of the same task.
-			m.ID = "st:" + m.ReplyTo
-			if len(m.ID) > contract.MaxIDLen+8 {
-				m.ID = m.ID[:contract.MaxIDLen+8]
+			st := m
+			st.ID = "st:" + m.ReplyTo
+			if len(st.ID) > contract.MaxIDLen+8 {
+				st.ID = st.ID[:contract.MaxIDLen+8]
 			}
-			c.st.ReplaceRemote(u.AID, m)
+			c.st.ReplaceRemote(u.AID, st)
 		} else if _, err := c.st.PutRemote(u.AID, m, "new"); err != nil {
 			return ack, err
 		}
+		c.mirror(u, m)
 	default:
 		// read, answer and task are not for a member device.
 	}
 	c.bumpPanel()
 	return ack, nil
+}
+
+// mirror records what a message of an upstream tells about one of its
+// tasks: a status gives the state and the latest step, a result ends the
+// task, a request means it waits for the owner. A text or notice about a
+// task adds to the task's conversation (kept with the message) and, with a
+// task object, makes the task known.
+func (c *Core) mirror(u store.Upstream, m contract.Message) {
+	if m.ReplyTo == "" {
+		return
+	}
+	t := store.RemoteTask{Inbox: u.AID, ID: m.ReplyTo, Thread: m.Thread, Agent: m.Agent}
+	if o := m.Task; o != nil {
+		t.Title, t.App, t.From, t.Host, t.Started, t.After = o.Title, o.App, o.From, o.Host, o.Started, o.After
+	}
+	switch m.Kind {
+	case contract.KindStatus:
+		if m.Status == nil {
+			return
+		}
+		st := *m.Status
+		t.State, t.Progress = st.State, &st
+	case contract.KindResult:
+		if m.Result == nil {
+			return
+		}
+		t.State, t.Result = m.Result.State, m.Text
+	case contract.KindAsk:
+		t.State = "waiting"
+	default:
+		if m.Task == nil {
+			if _, ok, _ := c.st.RemoteTask(u.AID, m.ReplyTo); !ok {
+				return
+			}
+		}
+	}
+	if err := c.st.PutRemoteTask(t); err != nil {
+		c.logf("mirror %s: %v", m.ReplyTo, err)
+	}
 }
 
 // ------------------------------------------------------------- the panel
@@ -93,7 +266,7 @@ type PanelItem struct {
 	Inbox     string           `json:"inbox"`      // the upstream's AID; "" for this machine's own Inbox
 	InboxName string           `json:"inbox_name"` // the Inbox's name
 	Msg       contract.Message `json:"message"`
-	State     string           `json:"state"`             // asks: waiting, answering, answered, closed, expired
+	State     string           `json:"state"`             // asks: waiting, answering, answered, closed, expired, refused
 	Verdict   json.RawMessage  `json:"verdict,omitempty"` // asks: the acknowledgement of our answer, or the close
 	Received  int64            `json:"received"`
 }
@@ -234,9 +407,12 @@ func (c *Core) thisComputer() store.Device {
 }
 
 // AnswerFromPanel answers a request shown in the panel. For this Inbox's
-// own request the result of arbitration is returned at once; for an
-// upstream's, the answer is sent and the panel shows the outcome when the
-// upstream acknowledges it.
+// own request the result of arbitration is returned at once. For an
+// upstream's, the answer is checked against the request's form here (the
+// upstream arbitrates it again), sent through the delivery queue, and the
+// panel shows the outcome when the upstream acknowledges it. To an
+// upstream of another person, an answer that allows high risk or for longer
+// than once is refused here.
 func (c *Core) AnswerFromPanel(a PanelAnswer) (contract.Ack, error) {
 	via := a.Via
 	if via == "" {
@@ -257,6 +433,13 @@ func (c *Core) AnswerFromPanel(a PanelAnswer) (contract.Ack, error) {
 		c.bumpPanel()
 		return ack, nil
 	}
+	u, ok, err := c.st.Upstream(a.Inbox)
+	if err != nil {
+		return contract.Ack{}, err
+	}
+	if !ok {
+		return contract.Ack{}, fail(contract.ReasonUnknown, "not a member of the Inbox %s", a.Inbox)
+	}
 	r, ok, err := c.st.Remote(a.Inbox, a.ID)
 	if err != nil {
 		return contract.Ack{}, err
@@ -272,11 +455,18 @@ func (c *Core) AnswerFromPanel(a PanelAnswer) (contract.Ack, error) {
 		c.bumpPanel()
 		return contract.Ack{}, fail(contract.ReasonExpired, "the request has expired")
 	}
-	if a.Choice != nil && (*a.Choice < 0 || *a.Choice >= len(r.Msg.Ask.Options)) {
-		return contract.Ack{}, fail(contract.ReasonBadChoice, "no option %d", *a.Choice)
-	}
 	if a.Choice == nil && len(a.Choices) == 0 && len(a.Values) == 0 && a.Text == "" {
 		return contract.Ack{}, fail(contract.ReasonBadChoice, "the answer chooses nothing")
+	}
+	// The form is checked here so that the owner learns of a mistake at
+	// once; the risk is the upstream's to judge, except that nothing allows
+	// high risk, or for longer than once, at another person's Inbox.
+	surface := contract.Surface{MaxRisk: 2, Details: true}
+	if u.Peer {
+		surface = contract.Surface{MaxRisk: 1, Details: false}
+	}
+	if _, reason := contract.Judge(r.Msg.Ask, m.Answer, surface, now()); reason != "" {
+		return contract.Ack{}, fail(reason, "the answer does not fit the request")
 	}
 	body, _ := json.Marshal(m)
 	if err := c.st.Enqueue(store.Delivery{Device: a.Inbox, MsgID: m.ID, Kind: contract.KindAnswer, Ref: a.ID, Body: body}); err != nil {
@@ -314,7 +504,7 @@ func (c *Core) SendFromPanel(inbox, text string) (string, error) {
 		return "", err
 	}
 	body, _ := json.Marshal(m)
-	if err := c.st.Enqueue(store.Delivery{Device: inbox, MsgID: m.ID, Kind: contract.KindText, Body: body}); err != nil {
+	if err := c.st.Enqueue(store.Delivery{Device: inbox, MsgID: m.ID, Kind: contract.KindText, Ref: m.ID, Body: body}); err != nil {
 		return "", err
 	}
 	c.st.PutRemote(inbox, contract.Message{ID: m.ID, Kind: "sent", At: m.At, Text: m.Text}, "sent")
@@ -324,9 +514,35 @@ func (c *Core) SendFromPanel(inbox, text string) (string, error) {
 }
 
 // settleUpstream records an upstream's acknowledgement of a message this
-// machine sent it as a member device.
+// machine sent it as a member device: an answer (accepted; closed or
+// expired; refused for a reason that leaves the request open for another
+// answer; or refused because this machine may no longer answer), or a
+// text or task (delivered or refused).
 func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) {
+	switch d.Kind {
+	case contract.KindAnswer, contract.KindText, contract.KindTask:
+	default:
+		return
+	}
+	if d.Ref == "" {
+		return
+	}
+	if _, ok, _ := c.st.Upstream(d.Device); !ok {
+		return
+	}
+	var ack contract.Ack
+	json.Unmarshal(observed, &ack)
 	if d.Kind != contract.KindAnswer {
+		state := "delivered"
+		switch {
+		case failed != "":
+			state = "failed"
+			observed, _ = json.Marshal(map[string]string{"error": failed})
+		case ack.Task == "refused" || ack.Reason != "":
+			state = "refused"
+		}
+		c.st.SetRemote(d.Device, d.Ref, state, string(observed))
+		c.bumpPanel()
 		return
 	}
 	if failed != "" {
@@ -337,22 +553,35 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 		c.bumpPanel()
 		return
 	}
-	var ack contract.Ack
-	json.Unmarshal(observed, &ack)
 	state := "closed"
-	if ack.Accepted != nil && *ack.Accepted {
+	switch {
+	case ack.Accepted != nil && *ack.Accepted:
 		state = "answered"
-	} else if ack.Reason == contract.ReasonExpired {
+	case ack.Reason == contract.ReasonExpired:
 		state = "expired"
+	case ack.Reason == contract.ReasonClosed || ack.Reason == contract.ReasonUnknown || ack.Reason == "":
+	case ack.Reason == contract.ReasonNotOwner:
+		state = "refused" // this machine may not answer it (any more)
+	default:
+		state = "waiting" // this answer was refused; another may still decide
 	}
 	c.st.SetRemote(d.Device, d.Ref, state, string(observed))
 	c.logf("answer to %s at the Inbox %s: %s %s", d.Ref, short(d.Device), state, ack.Reason)
 	c.bumpPanel()
 }
 
+// ------------------------------------------------------------- the query proxy
+
+// ProxyOps are the inbox.query/1 operations that the query proxy passes to
+// an upstream: those that read. hello and sync concern this machine's own
+// membership and are made by the Inbox itself (HelloUpstream; the
+// upstream calls this machine with its messages).
+var ProxyOps = []string{"tasks", "task", "pending", "agents", "messages", "get", "devices"}
+
 // QueryUpstream asks an Inbox whose device group this machine belongs to
 // (inbox.query/1), for a desktop application that shows that Inbox's
-// tasks. It waits up to 20 seconds for the answer.
+// tasks. It waits up to 20 seconds for the answer. An upstream of another
+// person answers only for the threads its grant names.
 func (c *Core) QueryUpstream(ctx context.Context, aid string, q contract.Query) (json.RawMessage, error) {
 	if _, ok, err := c.st.Upstream(aid); err != nil || !ok {
 		return nil, fail(contract.ReasonUnknown, "no Inbox %s among this machine's upstreams", aid)
@@ -360,9 +589,18 @@ func (c *Core) QueryUpstream(ctx context.Context, aid string, q contract.Query) 
 	if q.Op == "" {
 		return nil, fail("bad_op", "op is required")
 	}
+	if !slices.Contains(ProxyOps, q.Op) {
+		return nil, fail("bad_op", "the proxy passes the operations %s", strings.Join(ProxyOps, ", "))
+	}
+	return c.call(ctx, aid, contract.CapQuery, q)
+}
+
+// call makes a capability call to another node through this node and waits
+// up to 20 seconds for its answer.
+func (c *Core) call(ctx context.Context, aid, capability string, args any) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	task, err := c.node.Invoke(ctx, aid, contract.CapQuery, q, nil, contract.NewID("q-"))
+	task, err := c.node.Invoke(ctx, aid, capability, args, nil, contract.NewID("q-"))
 	for err == nil && !task.Terminal() {
 		select {
 		case <-ctx.Done():
@@ -382,4 +620,226 @@ func (c *Core) QueryUpstream(ctx context.Context, aid string, q contract.Query) 
 		return nil, fail("refused", "%s", reason)
 	}
 	return task.Observed, nil
+}
+
+// ------------------------------------------------------------- mirrored tasks
+
+// MirrorTask is a task of an upstream as the mirror holds it, with the
+// requests of it that wait for an answer here.
+type MirrorTask struct {
+	store.RemoteTask
+	InboxName string   `json:"inbox_name"`
+	Peer      bool     `json:"peer,omitempty"` // the upstream belongs to another person
+	Waiting   []string `json:"waiting,omitempty"`
+}
+
+// MirrorDetail is a mirrored task with its conversation: the upstream's
+// requests, texts (the agent's, and the owner's from any device), result
+// and latest status, and what this machine sent about it; oldest first.
+type MirrorDetail struct {
+	Task     MirrorTask     `json:"task"`
+	Messages []store.Remote `json:"messages"`
+}
+
+func (c *Core) mirrorTask(t store.RemoteTask, names map[string]store.Upstream) MirrorTask {
+	u := names[t.Inbox]
+	return MirrorTask{RemoteTask: t, InboxName: u.Name, Peer: u.Peer, Waiting: c.st.OpenRemoteAsks(t.Inbox, t.ID)}
+}
+
+func (c *Core) upstreamsByAID() map[string]store.Upstream {
+	out := map[string]store.Upstream{}
+	if ups, err := c.st.Upstreams(); err == nil {
+		for _, u := range ups {
+			out[u.AID] = u
+		}
+	}
+	return out
+}
+
+// UpstreamTasks lists mirrored tasks of one upstream (every upstream when
+// inbox is empty): state open (default), ended or all, updated at or after
+// since, at most limit (50 by default, at most 200), newest first.
+func (c *Core) UpstreamTasks(inbox, state string, since int64, limit int) ([]MirrorTask, error) {
+	switch state {
+	case "", "open", "ended", "all":
+	default:
+		return nil, fail("bad_state", "state is open, ended or all")
+	}
+	names := c.upstreamsByAID()
+	if _, ok := names[inbox]; inbox != "" && !ok {
+		return nil, fail(contract.ReasonUnknown, "no Inbox %s among this machine's upstreams", inbox)
+	}
+	ts, err := c.st.RemoteTasks(inbox, state, since, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := []MirrorTask{}
+	for _, t := range ts {
+		out = append(out, c.mirrorTask(t, names))
+	}
+	return out, nil
+}
+
+// UpstreamTask returns a mirrored task with its conversation (at most the
+// newest 200 messages).
+func (c *Core) UpstreamTask(inbox, id string) (MirrorDetail, error) {
+	t, ok, err := c.st.RemoteTask(inbox, id)
+	if err != nil {
+		return MirrorDetail{}, err
+	}
+	if !ok {
+		return MirrorDetail{}, fail(contract.ReasonUnknown, "no task %s of the Inbox %s in the mirror", id, inbox)
+	}
+	ms, err := c.st.RemoteTaskMessages(inbox, id, 200)
+	if err != nil {
+		return MirrorDetail{}, err
+	}
+	if ms == nil {
+		ms = []store.Remote{}
+	}
+	return MirrorDetail{Task: c.mirrorTask(t, c.upstreamsByAID()), Messages: ms}, nil
+}
+
+// RefreshUpstreamTasks reads an upstream's task list through the query
+// proxy (op tasks, state all) and records it in the mirror. It returns the
+// number of tasks read.
+func (c *Core) RefreshUpstreamTasks(ctx context.Context, inbox string) (int, error) {
+	raw, err := c.QueryUpstream(ctx, inbox, contract.Query{Op: "tasks", State: "all", Limit: 50})
+	if err != nil {
+		return 0, err
+	}
+	var r struct {
+		Tasks []TaskInfo `json:"tasks"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return 0, fail("bad_reply", "the Inbox's task list is not readable")
+	}
+	for _, ti := range r.Tasks {
+		c.mirrorInfo(inbox, ti)
+	}
+	c.bumpPanel()
+	return len(r.Tasks), nil
+}
+
+// RefreshUpstreamTask reads one task of an upstream through the query proxy
+// (op task) and records it in the mirror with its texts, results and
+// requests; a request the upstream no longer lists as open is recorded as
+// closed. It returns the mirrored task with its conversation.
+func (c *Core) RefreshUpstreamTask(ctx context.Context, inbox, id string) (MirrorDetail, error) {
+	raw, err := c.QueryUpstream(ctx, inbox, contract.Query{Op: "task", ID: id})
+	if err != nil {
+		return MirrorDetail{}, err
+	}
+	var td TaskDetail
+	if err := json.Unmarshal(raw, &td); err != nil || td.Task.ID != id {
+		return MirrorDetail{}, fail("bad_reply", "the Inbox's task is not readable")
+	}
+	c.mirrorInfo(inbox, td.Task)
+	for _, sm := range td.Messages {
+		m := sm.Msg
+		switch m.Kind {
+		case contract.KindText, contract.KindVoice, contract.KindQuick, contract.KindResult, contract.KindNotice:
+			if m.ReplyTo == "" {
+				m.ReplyTo = id // the message that submitted the task
+			}
+			if m.ID == "" || m.At == 0 {
+				continue
+			}
+			c.st.PutRemote(inbox, m, "new")
+		}
+	}
+	for _, m := range td.Asks {
+		if m.Ask == nil {
+			continue
+		}
+		state := "closed"
+		if slices.Contains(td.Task.Waiting, m.ID) {
+			state = "waiting"
+		}
+		if r, ok, _ := c.st.Remote(inbox, m.ID); ok {
+			if state == "closed" && (r.State == "waiting" || r.State == "answering") {
+				c.st.SetRemote(inbox, m.ID, "closed", r.Verdict)
+			}
+			continue
+		}
+		c.st.PutRemote(inbox, m, state)
+	}
+	c.bumpPanel()
+	return c.UpstreamTask(inbox, id)
+}
+
+// mirrorInfo records a task as an upstream's task list describes it.
+func (c *Core) mirrorInfo(inbox string, ti TaskInfo) {
+	if ti.ID == "" {
+		return
+	}
+	t := store.RemoteTask{Inbox: inbox, ID: ti.ID, Thread: ti.Thread, Title: ti.Title, App: ti.App, Agent: ti.Agent, From: ti.From,
+		After: ti.After, Progress: ti.Progress, Result: ti.Result, Started: ti.Created}
+	switch ti.State {
+	case "open":
+		t.State = "queued"
+	case "claimed":
+		t.State = "running"
+		if len(ti.Waiting) > 0 {
+			t.State = "waiting"
+		}
+	default:
+		t.State = ti.State
+	}
+	if err := c.st.PutRemoteTask(t); err != nil {
+		c.logf("mirror %s: %v", ti.ID, err)
+	}
+}
+
+// ------------------------------------------------------------- the owner's actions
+
+// sendUpstream queues a message for an upstream and records it in the
+// mirror as sent; the upstream's acknowledgement settles it.
+func (c *Core) sendUpstream(inbox string, m contract.Message) (string, error) {
+	if _, ok, _ := c.st.Upstream(inbox); !ok {
+		return "", fail(contract.ReasonUnknown, "not a member of the Inbox %s", inbox)
+	}
+	if err := contract.Validate(&m); err != nil {
+		return "", err
+	}
+	body, _ := json.Marshal(m)
+	if err := c.st.Enqueue(store.Delivery{Device: inbox, MsgID: m.ID, Kind: m.Kind, Ref: m.ID, Body: body}); err != nil {
+		return "", err
+	}
+	c.st.PutRemote(inbox, m, "sent")
+	c.kickOutbox()
+	c.bumpPanel()
+	return m.ID, nil
+}
+
+// SendToUpstreamTask sends the owner's text to a task of an upstream: the
+// upstream gives it to the task's agent (or starts a follow-up when the
+// task has ended, as its policy says).
+func (c *Core) SendToUpstreamTask(inbox, id, text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", fail("bad_text", "empty text")
+	}
+	m := contract.Message{ID: contract.NewID("o-"), Kind: contract.KindText, At: now(), ReplyTo: id, Text: text}
+	if t, ok, _ := c.st.RemoteTask(inbox, id); ok {
+		m.Thread = t.Thread
+	}
+	return c.sendUpstream(inbox, m)
+}
+
+// CancelUpstreamTask asks an upstream to cancel one of its tasks.
+func (c *Core) CancelUpstreamTask(inbox, id string) (string, error) {
+	m := contract.Message{ID: contract.NewID("x-"), Kind: contract.KindTask, At: now(), ReplyTo: id, Task: &contract.Task{Op: "cancel"}}
+	return c.sendUpstream(inbox, m)
+}
+
+// SubmitUpstreamTask gives an upstream a new task for the agents of a
+// thread (its default thread when empty).
+func (c *Core) SubmitUpstreamTask(inbox, thread, text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", fail("bad_text", "empty text")
+	}
+	m := contract.Message{ID: contract.NewID("m-"), Kind: contract.KindTask, At: now(), Thread: thread, Text: text}
+	return c.sendUpstream(inbox, m)
 }

@@ -170,10 +170,10 @@ func ptr(i int) *int { return &i }
 
 func TestUpstreamAsk(t *testing.T) {
 	c := newCore(t)
-	if err := c.AddUpstream(upAID, "Linux dev"); err != nil {
+	if err := c.AddUpstream(upAID, "Linux dev", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AddUpstream("bafynotanaid", "x"); err == nil {
+	if err := c.AddUpstream("bafynotanaid", "x", false); err == nil {
 		t.Fatal("a bad AID was accepted")
 	}
 	ask := contract.Message{ID: "a-up1", Kind: contract.KindAsk, At: now(), Text: "Edit notes.txt", Agent: "Claude Code",
@@ -273,7 +273,7 @@ func TestCloseAfterExpiryIsWithdrawn(t *testing.T) {
 	var close store.Delivery
 	for _, d := range due {
 		if d.Kind == contract.KindAsk {
-			c.st.MarkSent(d.Seq, "t-1")
+			c.st.MarkSent(d.Seq, d.MsgID, "t-1")
 		}
 	}
 	c.closeAsk(a, contract.CloseCancelled, "", nil)

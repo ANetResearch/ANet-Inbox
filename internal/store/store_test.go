@@ -264,7 +264,7 @@ func TestCoalesce(t *testing.T) {
 	if len(due) != 1 || due[0].MsgID != "m-2" || string(due[0].Body) != `{"n":2}` {
 		t.Fatalf("due %+v", due)
 	}
-	st.MarkSent(due[0].Seq, "x")
+	st.MarkSent(due[0].Seq, due[0].MsgID, "x")
 	st.MarkDone(due[0].Seq, "{}")
 	// The next one waits until the interval has passed since the last.
 	at += 60
@@ -286,6 +286,36 @@ func TestCoalesce(t *testing.T) {
 	due, _ = st.DueDeliveries(5000, 10)
 	if len(due) != 1 || due[0].MsgID != "m-5" {
 		t.Fatalf("due after cancel %+v", due)
+	}
+}
+
+// A coalesced delivery rewritten while its earlier message is on its way
+// is not marked as sent: the newer message follows.
+func TestCoalesceWhileSending(t *testing.T) {
+	st := open(t)
+	at := int64(1000)
+	withClock(t, &at)
+	d := Delivery{Device: "mac", MsgID: "m-1", Kind: contract.KindStatus, Body: []byte(`{"n":1}`), CKey: "progress:t-1"}
+	st.EnqueueCoalesced(d, 0)
+	due, _ := st.DueDeliveries(at, 10) // the sender takes m-1 ...
+	d.MsgID, d.Body = "m-2", []byte(`{"n":2}`)
+	if r, _ := st.EnqueueCoalesced(d, 0); !r { // ... while m-2 replaces it
+		t.Fatal("not replaced")
+	}
+	if ok, err := st.MarkSent(due[0].Seq, due[0].MsgID, "x"); ok || err != nil {
+		t.Fatalf("marked as sent with the older message: %v %v", ok, err)
+	}
+	due, _ = st.DueDeliveries(at, 10)
+	if len(due) != 1 || due[0].MsgID != "m-2" || string(due[0].Body) != `{"n":2}` {
+		t.Fatalf("due %+v", due)
+	}
+	if ok, _ := st.MarkSent(due[0].Seq, due[0].MsgID, "y"); !ok {
+		t.Fatal("not marked as sent")
+	}
+	// Once sent, a newer message is a new delivery.
+	d.MsgID = "m-3"
+	if r, _ := st.EnqueueCoalesced(d, 0); r {
+		t.Fatal("a sent delivery was rewritten")
 	}
 }
 

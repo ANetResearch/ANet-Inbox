@@ -77,6 +77,17 @@ Usage:
   anet-inbox grants [--all]        the owner's grants (allow for a task or a time)
   anet-inbox grants revoke ID
 
+  anet-inbox upstreams             the Inboxes this computer belongs to as a desktop
+  anet-inbox upstreams join TEXT   join another Inbox of the owner's with its pairing text
+  anet-inbox upstreams add AID [--name N] [--peer]
+                                   record an upstream (--peer: another person's Inbox
+                                   that gave this computer a collaborator grant)
+  anet-inbox upstreams remove AID  leave it and drop its mirror
+  anet-inbox upstreams hello AID   declare this Inbox to it as a member of contract 1.1
+  anet-inbox upstreams tasks [AID] [--state open|ended|all] [--refresh]
+  anet-inbox upstreams task AID ID [--refresh]
+                                   a mirrored task with its conversation
+
   anet-inbox pair [--minutes N]    open a pairing window and show the pairing text
   anet-inbox devices               list the owner's devices
   anet-inbox devices add AID --kind card|phone|desktop [--name N] [--features ask,result]
@@ -132,6 +143,8 @@ func main() {
 		err = routingCmd(lay, args)
 	case "grants":
 		err = grantsCmd(lay, args)
+	case "upstreams":
+		err = upstreamsCmd(lay, args)
 	case "task":
 		err = taskCmd(lay, args)
 	case "messages":
@@ -948,6 +961,131 @@ func grantsCmd(lay paths.Layout, args []string) error {
 	}
 	if len(r.Grants) == 0 {
 		fmt.Println("No grants.")
+	}
+	return nil
+}
+
+// upstreamsCmd lists, joins, adds and removes upstream Inboxes, and shows
+// their mirrored tasks.
+func upstreamsCmd(lay paths.Layout, args []string) error {
+	cl := client(lay)
+	if len(args) == 0 || args[0] == "list" {
+		var r struct {
+			Inboxes []store.Upstream `json:"inboxes"`
+		}
+		if err := cl.Do(ctx(), "GET", "/v1/upstreams", nil, &r); err != nil {
+			return err
+		}
+		for _, u := range r.Inboxes {
+			kind := "owner"
+			if u.Peer {
+				kind = "peer"
+			}
+			fmt.Printf("%-6s %-24s %s\n", kind, u.Name, u.AID)
+		}
+		if len(r.Inboxes) == 0 {
+			fmt.Println("This computer belongs to no other Inbox. Join one with: anet-inbox upstreams join TEXT")
+		}
+		return nil
+	}
+	need := func(n int, usage string) error {
+		if len(args) < n {
+			return errors.New("usage: anet-inbox upstreams " + usage)
+		}
+		return nil
+	}
+	switch args[0] {
+	case "join":
+		if err := need(2, "join TEXT"); err != nil {
+			return err
+		}
+		var u store.Upstream
+		if err := cl.Do(ctx(), "POST", "/v1/upstreams/join", map[string]string{"text": strings.Join(args[1:], " ")}, &u); err != nil {
+			return err
+		}
+		fmt.Printf("This computer is now a desktop of the Inbox %s (%s).\n", u.Name, u.AID)
+	case "add":
+		if err := need(2, "add AID [--name N] [--peer]"); err != nil {
+			return err
+		}
+		fs := flag.NewFlagSet("add", flag.ExitOnError)
+		name := fs.String("name", "", "the name to show for it")
+		peer := fs.Bool("peer", false, "another person's Inbox that gave this computer a collaborator grant")
+		fs.Parse(args[2:])
+		return cl.Do(ctx(), "POST", "/v1/upstreams", map[string]any{"aid": args[1], "name": *name, "peer": *peer}, nil)
+	case "remove":
+		if err := need(2, "remove AID"); err != nil {
+			return err
+		}
+		return cl.Do(ctx(), "POST", "/v1/upstreams/remove", map[string]string{"aid": args[1]}, nil)
+	case "hello":
+		if err := need(2, "hello AID"); err != nil {
+			return err
+		}
+		return cl.Do(ctx(), "POST", "/v1/upstreams/"+args[1]+"/hello", nil, nil)
+	case "tasks":
+		aid := ""
+		rest := args[1:]
+		if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+			aid, rest = rest[0], rest[1:]
+		}
+		fs := flag.NewFlagSet("tasks", flag.ExitOnError)
+		state := fs.String("state", "open", "open, ended or all")
+		refresh := fs.Bool("refresh", false, "read the task list from the upstream first")
+		fs.Parse(rest)
+		if *refresh {
+			if aid == "" {
+				return errors.New("usage: anet-inbox upstreams tasks AID --refresh")
+			}
+			if err := cl.Do(ctx(), "POST", "/v1/upstreams/"+aid+"/tasks/refresh", nil, nil); err != nil {
+				return err
+			}
+		}
+		path := "/v1/upstreams/tasks"
+		if aid != "" {
+			path = "/v1/upstreams/" + aid + "/tasks"
+		}
+		var r struct {
+			Tasks []core.MirrorTask `json:"tasks"`
+		}
+		if err := cl.Do(ctx(), "GET", path+"?state="+*state, nil, &r); err != nil {
+			return err
+		}
+		for _, t := range r.Tasks {
+			step := ""
+			if t.Progress != nil && t.Progress.Step != "" {
+				step = "  " + t.Progress.Step
+			}
+			fmt.Printf("%-9s %-16s %-24s %-20s %s%s\n", t.State, contract.Clip(t.InboxName, 16), t.ID, t.Thread, contract.Clip(t.Title, 60), step)
+		}
+		if len(r.Tasks) == 0 {
+			fmt.Println("No tasks.")
+		}
+	case "task":
+		if err := need(3, "task AID ID [--refresh]"); err != nil {
+			return err
+		}
+		fs := flag.NewFlagSet("task", flag.ExitOnError)
+		refresh := fs.Bool("refresh", false, "read the task from the upstream first")
+		fs.Parse(args[3:])
+		path := "/v1/upstreams/" + args[1] + "/tasks/" + args[2]
+		if *refresh {
+			path += "?refresh=1"
+		}
+		var td core.MirrorDetail
+		if err := cl.Do(ctx(), "GET", path, nil, &td); err != nil {
+			return err
+		}
+		fmt.Printf("%s  %s  %s (%s)\n", td.Task.State, td.Task.ID, td.Task.Title, td.Task.InboxName)
+		for _, m := range td.Messages {
+			who := m.Msg.Agent
+			if m.State == "sent" || m.State == "delivered" || m.State == "refused" {
+				who = "this computer"
+			}
+			fmt.Printf("  %s %-6s %-14s %s\n", time.Unix(m.Received, 0).Format("01-02 15:04"), m.Msg.Kind, contract.Clip(who, 14), contract.Clip(m.Msg.Text, 100))
+		}
+	default:
+		return errors.New("usage: anet-inbox upstreams [list|join|add|remove|hello|tasks|task]")
 	}
 	return nil
 }

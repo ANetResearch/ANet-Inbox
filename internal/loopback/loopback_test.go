@@ -349,7 +349,7 @@ func TestLoopback(t *testing.T) {
 	if ok, _ := node.New(studio.node.dir).Allowed(cardAID); !ok {
 		t.Fatal("the card is not on the node's allow list")
 	}
-	if err := mac.core.AddUpstream(studioAID, "Studio"); err != nil {
+	if err := mac.core.AddUpstream(studioAID, "Studio", false); err != nil {
 		t.Fatal(err)
 	}
 

@@ -98,7 +98,7 @@ func TestClaudeCodeSession(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := mac.core.AddUpstream(studioAID, "Studio"); err != nil {
+	if err := mac.core.AddUpstream(studioAID, "Studio", false); err != nil {
 		t.Fatal(err)
 	}
 	// The owner is away: input at the terminal does not count, and a turn

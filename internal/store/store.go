@@ -116,6 +116,23 @@ CREATE TABLE grants (
   created INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX grants_match ON grants(kind, revoked, category);
 `,
+	// 2: the mirror of upstream Inboxes. Their tasks (remote_task), the task
+	// each of their messages belongs to, and whether an upstream belongs to
+	// another person (peer) and was put on the node's allow list by the
+	// Inbox.
+	`
+ALTER TABLE upstream ADD COLUMN peer INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE upstream ADD COLUMN allowed_by_us INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE remote ADD COLUMN task_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX remote_by_task ON remote(inbox, task_id, received);
+CREATE TABLE remote_task (
+  inbox TEXT NOT NULL, id TEXT NOT NULL, thread TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '',
+  app TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '', host TEXT NOT NULL DEFAULT '',
+  after TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, progress TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '',
+  started INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, updated INTEGER NOT NULL,
+  PRIMARY KEY (inbox, id));
+CREATE INDEX remote_task_updated ON remote_task(updated);
+`,
 }
 
 // SchemaVersion is the schema version this package writes.
@@ -913,7 +930,9 @@ func (s *Store) enqueue(x execer, d Delivery, next int64) (int64, error) {
 // EnqueueCoalesced queues a delivery with a coalescing key. A delivery of
 // the same device and key that is still waiting is rewritten with the new
 // message instead (replaced is true); otherwise the new one is sent no
-// sooner than every seconds after the last one with that key.
+// sooner than every seconds after the last one with that key. A delivery
+// rewritten while the earlier message was being sent stays waiting
+// (MarkSent), so that the newer message follows.
 func (s *Store) EnqueueCoalesced(d Delivery, every int64) (replaced bool, err error) {
 	if d.CKey == "" {
 		return false, s.Enqueue(d)
@@ -1001,9 +1020,18 @@ func (s *Store) DeliveriesFor(msgID string) ([]Delivery, error) {
 	return s.deliveries(`msg_id=? ORDER BY seq`, msgID)
 }
 
-func (s *Store) MarkSent(seq int64, a2aTask string) error {
-	_, err := s.db.Exec(`UPDATE outbox SET state='sent', a2a_task=?, sent_at=?, attempts=attempts+1 WHERE seq=?`, a2aTask, Now(), seq)
-	return err
+// MarkSent records that the message msgID of a delivery was handed to the
+// node. It reports false when the delivery holds another message by now
+// (a coalesced delivery rewritten meanwhile): it then stays waiting, and
+// the newer message is sent in its turn.
+func (s *Store) MarkSent(seq int64, msgID, a2aTask string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE outbox SET state='sent', a2a_task=?, sent_at=?, attempts=attempts+1 WHERE seq=? AND msg_id=? AND state='pending'`,
+		a2aTask, Now(), seq, msgID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 func (s *Store) MarkDone(seq int64, ack string) error {
@@ -1057,10 +1085,17 @@ func (s *Store) CancelPending(ref string) ([]string, error) {
 // device that the Inbox calls, Sync is a read of what was queued for it.
 func (s *Store) Sync(device string, pull bool, since int64, maxBytes int) ([]Delivery, int64, bool, error) {
 	now := Now()
+	// One transaction: a coalesced delivery is not rewritten between being
+	// read here and being marked as fetched.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, since, false, err
+	}
+	defer tx.Rollback()
 	var where string
 	args := []any{device}
 	if pull {
-		if _, err := s.db.Exec(`UPDATE outbox SET state='done' WHERE device=? AND state='pulled' AND seq<=?`, device, since); err != nil {
+		if _, err := tx.Exec(`UPDATE outbox SET state='done' WHERE device=? AND state='pulled' AND seq<=?`, device, since); err != nil {
 			return nil, since, false, err
 		}
 		where = `device=? AND state IN ('pull','pulled') AND next_at<=? ORDER BY seq LIMIT 201`
@@ -1069,8 +1104,21 @@ func (s *Store) Sync(device string, pull bool, since int64, maxBytes int) ([]Del
 		where = `device=? AND seq>? AND state IN ('pending','sent','done') AND next_at<=? ORDER BY seq LIMIT 201`
 		args = append(args, since, now)
 	}
-	ds, err := s.deliveries(where, args...)
+	rows, err := tx.Query(`SELECT `+deliveryCols+` FROM outbox WHERE `+where, args...)
 	if err != nil {
+		return nil, since, false, err
+	}
+	var ds []Delivery
+	for rows.Next() {
+		d, err := scanDelivery(rows)
+		if err != nil {
+			rows.Close()
+			return nil, since, false, err
+		}
+		ds = append(ds, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, since, false, err
 	}
 	var out []Delivery
@@ -1086,10 +1134,12 @@ func (s *Store) Sync(device string, pull bool, since int64, maxBytes int) ([]Del
 	}
 	if pull {
 		for _, d := range out {
-			s.db.Exec(`UPDATE outbox SET state='pulled', attempts=attempts+1, sent_at=? WHERE seq=? AND state='pull'`, now, d.Seq)
+			if _, err := tx.Exec(`UPDATE outbox SET state='pulled', attempts=attempts+1, sent_at=? WHERE seq=? AND state='pull'`, now, d.Seq); err != nil {
+				return nil, since, false, err
+			}
 		}
 	}
-	return out, cursor, more, nil
+	return out, cursor, more, tx.Commit()
 }
 
 // PullWaiting reports whether a device that fetches its messages has
@@ -1299,6 +1349,7 @@ func (s *Store) Prune(r Retention) (Pruned, error) {
 			{&p.Asks, `DELETE FROM ask WHERE state<>'waiting' AND created < ?`},
 			{&inputs, `DELETE FROM task_input WHERE task_id IN (SELECT id FROM task WHERE ` + ended + `)`},
 			{&p.Remote, `DELETE FROM remote WHERE updated < ?`},
+			{&p.Remote, `DELETE FROM remote_task WHERE updated < ?`},
 		} {
 			if err := exec(step.n, step.q, r.ContentBefore); err != nil {
 				return p, err
@@ -1507,26 +1558,51 @@ func (s *Store) OpenTasks() ([]Task, error) {
 // ------------------------------------------------------------- upstream Inboxes
 
 // Upstream is an Inbox whose device group this machine belongs to (as a
-// desktop): its asks, notices and results arrive here for the panel.
+// desktop): its asks, notices and results arrive here for the panel, and
+// its tasks are mirrored. Peer marks an Inbox of another person, whose
+// owner gave this machine a collaborator grant; AllowedByUs records that
+// this Inbox put it on the node's allow list (and removes it with it).
 type Upstream struct {
-	AID   string `json:"aid"`
-	Name  string `json:"name"`
-	Added int64  `json:"added"`
+	AID         string `json:"aid"`
+	Name        string `json:"name"`
+	Added       int64  `json:"added"`
+	Peer        bool   `json:"peer,omitempty"`
+	AllowedByUs bool   `json:"allowed_by_us,omitempty"`
 }
 
+const upstreamCols = `aid, name, added, peer, allowed_by_us`
+
+func scanUpstream(r scanner) (Upstream, error) {
+	var u Upstream
+	var peer, allowed int
+	err := r.Scan(&u.AID, &u.Name, &u.Added, &peer, &allowed)
+	u.Peer, u.AllowedByUs = peer != 0, allowed != 0
+	return u, err
+}
+
+// PutUpstream records an upstream, or renames it and updates its kind. The
+// mark that the Inbox allowed it is kept once set.
 func (s *Store) PutUpstream(u Upstream) error {
-	_, err := s.db.Exec(`INSERT INTO upstream (aid, name, added) VALUES (?,?,?) ON CONFLICT(aid) DO UPDATE SET name=excluded.name`, u.AID, u.Name, Now())
+	_, err := s.db.Exec(`INSERT INTO upstream (aid, name, added, peer, allowed_by_us) VALUES (?,?,?,?,?)
+		ON CONFLICT(aid) DO UPDATE SET name=excluded.name, peer=excluded.peer, allowed_by_us=MAX(upstream.allowed_by_us, excluded.allowed_by_us)`,
+		u.AID, u.Name, Now(), b2i(u.Peer), b2i(u.AllowedByUs))
 	return err
 }
 
+// RemoveUpstream forgets an upstream with its mirror: its requests,
+// messages and tasks, and what waits to be sent to it.
 func (s *Store) RemoveUpstream(aid string) error {
-	_, err := s.db.Exec(`DELETE FROM upstream WHERE aid=?`, aid)
-	return err
+	for _, q := range []string{`DELETE FROM upstream WHERE aid=?`, `DELETE FROM remote WHERE inbox=?`, `DELETE FROM remote_task WHERE inbox=?`,
+		`UPDATE outbox SET state='cancelled' WHERE device=? AND state IN ('pending','sent')`} {
+		if _, err := s.db.Exec(q, aid); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Upstream(aid string) (Upstream, bool, error) {
-	var u Upstream
-	err := s.db.QueryRow(`SELECT aid, name, added FROM upstream WHERE aid=?`, aid).Scan(&u.AID, &u.Name, &u.Added)
+	u, err := scanUpstream(s.db.QueryRow(`SELECT `+upstreamCols+` FROM upstream WHERE aid=?`, aid))
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, false, nil
 	}
@@ -1534,15 +1610,15 @@ func (s *Store) Upstream(aid string) (Upstream, bool, error) {
 }
 
 func (s *Store) Upstreams() ([]Upstream, error) {
-	rows, err := s.db.Query(`SELECT aid, name, added FROM upstream ORDER BY added`)
+	rows, err := s.db.Query(`SELECT ` + upstreamCols + ` FROM upstream ORDER BY added`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []Upstream{}
 	for rows.Next() {
-		var u Upstream
-		if err := rows.Scan(&u.AID, &u.Name, &u.Added); err != nil {
+		u, err := scanUpstream(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -1551,7 +1627,10 @@ func (s *Store) Upstreams() ([]Upstream, error) {
 }
 
 // Remote is a message from an upstream Inbox: an ask (state waiting,
-// answering, answered, closed) or a notice, result or status (state new).
+// answering, answered, closed, expired), a notice, text, result or status
+// (state new), or a message this machine sent it (state sent, then
+// delivered, refused or failed). TaskID is the upstream's task the message
+// belongs to.
 type Remote struct {
 	ID       string           `json:"id"`
 	Inbox    string           `json:"inbox"`
@@ -1561,13 +1640,23 @@ type Remote struct {
 	Received int64            `json:"received"`
 	Updated  int64            `json:"updated"`
 	Verdict  string           `json:"verdict,omitempty"` // JSON: the Inbox's acknowledgement of our answer, or the close
+	TaskID   string           `json:"task_id,omitempty"`
+}
+
+// remoteTask is the task of the upstream a message belongs to: the one it
+// replies to, except for a close or an answer, which reply to a request.
+func remoteTask(m contract.Message) string {
+	if m.Kind == contract.KindClose || m.Kind == contract.KindAnswer {
+		return ""
+	}
+	return m.ReplyTo
 }
 
 // PutRemote stores a message from an upstream; a repeated one is ignored.
 func (s *Store) PutRemote(inbox string, m contract.Message, state string) (bool, error) {
 	body, _ := json.Marshal(m)
-	res, err := s.db.Exec(`INSERT OR IGNORE INTO remote (id, inbox, kind, body, state, received, updated) VALUES (?,?,?,?,?,?,?)`,
-		m.ID, inbox, m.Kind, string(body), state, Now(), Now())
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO remote (id, inbox, kind, body, state, received, updated, task_id) VALUES (?,?,?,?,?,?,?,?)`,
+		m.ID, inbox, m.Kind, string(body), state, Now(), Now(), remoteTask(m))
 	if err != nil {
 		return false, err
 	}
@@ -1580,12 +1669,12 @@ func (s *Store) SetRemote(inbox, id, state, verdict string) error {
 	return err
 }
 
-const remoteCols = `id, inbox, kind, body, state, received, updated, verdict`
+const remoteCols = `id, inbox, kind, body, state, received, updated, verdict, task_id`
 
 func scanRemote(r scanner) (Remote, error) {
 	var x Remote
 	var body string
-	if err := r.Scan(&x.ID, &x.Inbox, &x.Kind, &body, &x.State, &x.Received, &x.Updated, &x.Verdict); err != nil {
+	if err := r.Scan(&x.ID, &x.Inbox, &x.Kind, &body, &x.State, &x.Received, &x.Updated, &x.Verdict, &x.TaskID); err != nil {
 		return x, err
 	}
 	json.Unmarshal([]byte(body), &x.Msg)
@@ -1618,6 +1707,10 @@ func (s *Store) Remotes(ask bool, states []string, limit int) ([]Remote, error) 
 	}
 	q += ` ORDER BY received DESC LIMIT ?`
 	args = append(args, limit)
+	return s.remotes(q, args...)
+}
+
+func (s *Store) remotes(q string, args ...any) ([]Remote, error) {
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -1632,6 +1725,145 @@ func (s *Store) Remotes(ask bool, states []string, limit int) ([]Remote, error) 
 		out = append(out, x)
 	}
 	return out, rows.Err()
+}
+
+// RemoteTaskMessages returns the messages of an upstream's task, oldest
+// first: its requests, texts in both directions, result and latest status.
+func (s *Store) RemoteTaskMessages(inbox, taskID string, limit int) ([]Remote, error) {
+	out, err := s.remotes(`SELECT `+remoteCols+` FROM remote WHERE inbox=? AND task_id=? ORDER BY received DESC, rowid DESC LIMIT ?`, inbox, taskID, limit)
+	slices.Reverse(out)
+	return out, err
+}
+
+// ------------------------------------------------------------- mirrored tasks
+
+// RemoteTask is a task of an upstream Inbox as this machine knows it from
+// the messages the upstream sent and from its answers to queries.
+type RemoteTask struct {
+	Inbox    string           `json:"inbox"`
+	ID       string           `json:"id"`
+	Thread   string           `json:"thread,omitempty"`
+	Title    string           `json:"title,omitempty"`
+	App      string           `json:"app,omitempty"`
+	Agent    string           `json:"agent,omitempty"`
+	From     string           `json:"from,omitempty"` // the device that submitted it
+	Host     string           `json:"host,omitempty"` // the upstream's name, as the task object gives it
+	After    string           `json:"after,omitempty"`
+	State    string           `json:"state"` // queued, running, waiting, done, failed, cancelled
+	Progress *contract.Status `json:"progress,omitempty"`
+	Result   string           `json:"result,omitempty"`
+	Started  int64            `json:"started,omitempty"`
+	Created  int64            `json:"created"` // when this machine first heard of it
+	Updated  int64            `json:"updated"`
+}
+
+// Ended reports whether the task has ended.
+func (t RemoteTask) Ended() bool {
+	return t.State == "done" || t.State == "failed" || t.State == "cancelled"
+}
+
+// PutRemoteTask records what a message or a query told about a task of an
+// upstream. Empty fields keep what is known; an ended task stays ended.
+func (s *Store) PutRemoteTask(t RemoteTask) error {
+	var progress string
+	if t.Progress != nil {
+		b, _ := json.Marshal(t.Progress)
+		progress = string(b)
+	}
+	state := t.State
+	if state == "" {
+		state = "running"
+	}
+	keep := func(col string) string {
+		return col + `=CASE WHEN excluded.` + col + `<>'' THEN excluded.` + col + ` ELSE remote_task.` + col + ` END`
+	}
+	_, err := s.db.Exec(`INSERT INTO remote_task (inbox, id, thread, title, app, agent, origin, host, after, state, progress, result, started, created, updated)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(inbox, id) DO UPDATE SET `+strings.Join([]string{keep("thread"), keep("title"), keep("app"), keep("agent"), keep("origin"),
+		keep("host"), keep("after"), keep("progress"), keep("result")}, ", ")+`,
+		  state=CASE WHEN remote_task.state IN ('done','failed','cancelled') OR ?='' THEN remote_task.state ELSE excluded.state END,
+		  started=CASE WHEN excluded.started>0 THEN excluded.started ELSE remote_task.started END,
+		  updated=excluded.updated`,
+		t.Inbox, t.ID, t.Thread, t.Title, t.App, t.Agent, t.From, t.Host, t.After, state, progress, t.Result, t.Started, Now(), Now(), t.State)
+	return err
+}
+
+const remoteTaskCols = `inbox, id, thread, title, app, agent, origin, host, after, state, progress, result, started, created, updated`
+
+func scanRemoteTask(r scanner) (RemoteTask, error) {
+	var t RemoteTask
+	var progress string
+	err := r.Scan(&t.Inbox, &t.ID, &t.Thread, &t.Title, &t.App, &t.Agent, &t.From, &t.Host, &t.After, &t.State, &progress, &t.Result,
+		&t.Started, &t.Created, &t.Updated)
+	if progress != "" {
+		var st contract.Status
+		if json.Unmarshal([]byte(progress), &st) == nil {
+			t.Progress = &st
+		}
+	}
+	return t, err
+}
+
+// RemoteTask returns a mirrored task.
+func (s *Store) RemoteTask(inbox, id string) (RemoteTask, bool, error) {
+	t, err := scanRemoteTask(s.db.QueryRow(`SELECT `+remoteTaskCols+` FROM remote_task WHERE inbox=? AND id=?`, inbox, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, false, nil
+	}
+	return t, err == nil, err
+}
+
+// RemoteTasks returns mirrored tasks of one upstream (all when inbox is
+// empty) in a state (open, ended, all) updated at or after since, the most
+// recently updated first.
+func (s *Store) RemoteTasks(inbox, state string, since int64, limit int) ([]RemoteTask, error) {
+	q := `SELECT ` + remoteTaskCols + ` FROM remote_task WHERE updated >= ?`
+	args := []any{since}
+	if inbox != "" {
+		q += ` AND inbox=?`
+		args = append(args, inbox)
+	}
+	switch state {
+	case "ended":
+		q += ` AND state IN ('done','failed','cancelled')`
+	case "all":
+	default:
+		q += ` AND state NOT IN ('done','failed','cancelled')`
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.db.Query(q+` ORDER BY updated DESC, rowid DESC LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RemoteTask{}
+	for rows.Next() {
+		t, err := scanRemoteTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// OpenRemoteAsks returns the ids of an upstream's requests about a task
+// that wait for an answer here.
+func (s *Store) OpenRemoteAsks(inbox, taskID string) []string {
+	rows, err := s.db.Query(`SELECT id FROM remote WHERE inbox=? AND task_id=? AND kind='ask' AND state IN ('waiting','answering') ORDER BY received`, inbox, taskID)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		out = append(out, id)
+	}
+	return out
 }
 
 // RecentOut returns this Inbox's latest outgoing messages of some kinds,
@@ -1665,7 +1897,7 @@ func (s *Store) RecentOut(kinds []string, limit int) ([]Message, error) {
 // one with the same id (a task's latest status).
 func (s *Store) ReplaceRemote(inbox string, m contract.Message) error {
 	body, _ := json.Marshal(m)
-	_, err := s.db.Exec(`INSERT INTO remote (id, inbox, kind, body, state, received, updated) VALUES (?,?,?,?,'new',?,?)
-		ON CONFLICT(id, inbox) DO UPDATE SET body=excluded.body, received=excluded.received, updated=excluded.updated`, m.ID, inbox, m.Kind, string(body), Now(), Now())
+	_, err := s.db.Exec(`INSERT INTO remote (id, inbox, kind, body, state, received, updated, task_id) VALUES (?,?,?,?,'new',?,?,?)
+		ON CONFLICT(id, inbox) DO UPDATE SET body=excluded.body, received=excluded.received, updated=excluded.updated`, m.ID, inbox, m.Kind, string(body), Now(), Now(), remoteTask(m))
 	return err
 }

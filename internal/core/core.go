@@ -1251,7 +1251,9 @@ func (c *Core) sendOne(ctx context.Context, d store.Delivery) {
 		}
 		return
 	}
-	c.st.MarkSent(d.Seq, task.ID)
+	if ok, err := c.st.MarkSent(d.Seq, d.MsgID, task.ID); err != nil || !ok {
+		return // rewritten meanwhile with a newer message, which follows
+	}
 	if task.Terminal() {
 		c.settle(d, task)
 	}
