@@ -38,8 +38,8 @@ Waking phones, other computers' tasks, collaborators and installation.
   user unit without enabling it. The npm package ``anet-inbox-install``
   runs the same script on command and runs nothing when installed.
   ``make dist`` builds the release binaries for linux/amd64, linux/arm64
-  and darwin/arm64 with their checksums, which are attached to the GitHub
-  release of the version tag.
+  and darwin/arm64 with their checksums; the release workflow runs it for
+  a version tag and attaches the files to a draft release.
 * Fixed: a coalesced entry (such as progress) rewritten while its earlier
   message was being sent was marked as sent, and the newer message was
   lost; it now stays queued and the newer message follows. The query

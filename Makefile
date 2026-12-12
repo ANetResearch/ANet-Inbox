@@ -7,8 +7,9 @@
 #   make npm              the npm package anet-inbox-install (a tarball in
 #                         dist/), which runs this release's install.sh
 #
-# Both build files only; they publish nothing. A release attaches dist/ to the
-# GitHub release of the version tag.
+# Both build files only; they publish nothing. The release workflow
+# (.github/workflows/release.yml) runs them for a tag and attaches dist/ to a
+# draft release.
 
 GO      ?= go
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//')

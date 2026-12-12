@@ -1,0 +1,35 @@
+# Builds the release binaries for a version tag and attaches them, with
+# their SHA256SUMS, install.sh and the npm package's tarball, to a draft
+# release. A maintainer reviews the draft and publishes it, and publishes
+# the npm tarball; nothing is published by this workflow.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check
+        run: make check
+      - name: Build
+        run: make dist VERSION="${GITHUB_REF_NAME#v}"
+      - name: Check that install.sh and the npm package install this version
+        run: |
+          grep -qx "VERSION=${GITHUB_REF_NAME#v}" install.sh
+          grep -q "\"version\": \"${GITHUB_REF_NAME#v}\"" npm/package.json
+      - name: Package for npm (not published)
+        run: make npm
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "ANet Inbox ${GITHUB_REF_NAME#v}" --notes "See docs/news.rst." dist/*
