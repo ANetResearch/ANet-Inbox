@@ -2,7 +2,7 @@
 Release notes
 =============
 
-0.3.0 (unreleased)
+0.3.0 (2026-12-12)
 ==================
 
 Waking phones, other computers' tasks, collaborators and installation.
