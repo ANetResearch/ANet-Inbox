@@ -1,4 +1,4 @@
-// Package contract defines ANet Inbox contract 1.1.
+// Package contract defines ANet Inbox contract 1.2.
 //
 // The contract is the set of capability calls that ANet Card, ANetHi, the
 // desktop applications and every ANet Inbox node exchange through the anet
@@ -21,12 +21,20 @@
 // shapes every message for its receiver (Shape): a receiver gets a 1.1 form
 // only when it declared the feature for it, and otherwise the 1.0 form it
 // has always received.
+//
+// Version 1.2 extends 1.1 in the same way: agent sessions (the session
+// key, the turn number, the turn's prompt and its origin in the task
+// object), the queries sessions, session, transcript and entry, the answer
+// scope session, and the resumption of an ended session with a text
+// (Message.Resume). A receiver gets them only when it declared contract
+// 1.2 and the features session, transcript and resume (see Shape); what a
+// receiver of 1.0 or 1.1 gets is unchanged.
 package contract
 
 import "fmt"
 
 // Version is the version of the contract this package implements.
-const Version = "1.1"
+const Version = "1.2"
 
 // Capabilities.
 const (
@@ -78,11 +86,16 @@ const (
 	// Cards (firmware 0.6.0), declared by the program that registers them.
 	FeatQuiet         = "quiet"          // shows a request marked quiet without an alert
 	FeatQuestionVoice = "question.voice" // answers the form question with free text spoken on the device
+
+	// Contract 1.2.
+	FeatSession    = "session"    // reads the session fields of the task object; may call sessions and session
+	FeatTranscript = "transcript" // may call transcript and entry
+	FeatResume     = "resume"     // may send a text that resumes an ended session
 )
 
 // DeviceFeatures are the features a device may declare.
 var DeviceFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatContext, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
-	FeatQuiet, FeatQuestionVoice}
+	FeatQuiet, FeatQuestionVoice, FeatSession, FeatTranscript, FeatResume}
 
 // Device kinds.
 const (
@@ -100,9 +113,10 @@ const (
 	AskChoice   = "choice"
 	AskContext  = "context"
 
-	ScopeOnce  = "once"
-	ScopeTask  = "task"
-	ScopeTimed = "timed"
+	ScopeOnce    = "once"
+	ScopeTask    = "task"
+	ScopeTimed   = "timed"
+	ScopeSession = "session" // 1.2: the rest of an agent session, for the same tool (Bash: the same command)
 
 	CloseAnswered   = "answered"
 	CloseExpired    = "expired"
@@ -131,7 +145,9 @@ type Voice struct {
 // Task carries the parameters of a task submitted to an agent, or an
 // operation on an existing one ("op":"cancel" with reply_to). In 1.1 the
 // same object, with title, app, from, host, started and after, describes
-// the task that a status, result, ask or text is about.
+// the task that a status, result, ask or text is about. In 1.2 a task that
+// is a turn of an agent session also carries session, turn, prompt and
+// origin, for receivers with the feature session.
 type Task struct {
 	Trust *int     `json:"trust,omitempty"` // 0–3, the ANetHi trust levels T0–T3
 	Due   int64    `json:"due,omitempty"`   // Unix seconds, 0 for none
@@ -144,7 +160,22 @@ type Task struct {
 	Host    string `json:"host,omitempty"`    // the name of the Inbox that owns the task
 	Started int64  `json:"started,omitempty"` // Unix seconds
 	After   string `json:"after,omitempty"`   // the ended task this one follows up
+
+	// Contract 1.2: the turn of an agent session.
+	Session string `json:"session,omitempty"` // the opaque session key (SessionPrefix and 16 base32 characters)
+	Turn    int    `json:"turn,omitempty"`    // the turn's ordinal in its session, from 1
+	Prompt  string `json:"prompt,omitempty"`  // the turn's prompt, masked, at most MaxPromptBytes
+	Origin  string `json:"origin,omitempty"`  // owner or system
 }
+
+// Origins of a turn (task.origin).
+const (
+	OriginOwner  = "owner"  // a prompt typed by a person
+	OriginSystem = "system" // text the agent's harness injected as a prompt (a background-task notification)
+)
+
+// SessionPrefix starts every session key.
+const SessionPrefix = "s-"
 
 // Apps that own agent tasks (task.app).
 const (
@@ -315,6 +346,10 @@ type Message struct {
 	Answer  *Answer `json:"answer,omitempty"`
 	Close   *Close  `json:"close,omitempty"`
 	Read    *Read   `json:"read,omitempty"`
+
+	// Contract 1.2: a text (reply_to: a turn of an agent session) that
+	// resumes the session when it is no longer running.
+	Resume bool `json:"resume,omitempty"`
 }
 
 // Priority returns the priority of m, normal when unset.
@@ -335,6 +370,11 @@ type Ack struct {
 	Reason   string `json:"reason,omitempty"`
 	By       string `json:"by,omitempty"`
 	Choice   *int   `json:"choice,omitempty"`
+
+	// Contract 1.2: a text that resumed an agent session, and the turn it
+	// started once the agent reported it (within 10 seconds).
+	Resumed bool   `json:"resumed,omitempty"`
+	TaskID  string `json:"task_id,omitempty"`
 }
 
 // Reasons an answer or a task is refused.
@@ -355,6 +395,14 @@ const (
 	ReasonBadValues     = "bad_values"     // choices or values that the request does not offer
 	ReasonTextTooLong   = "text_too_long"  // free text longer than the request allows
 	ReasonTaskEnded     = "task_ended"     // a message to a task that has ended, with follow-ups switched off
+
+	// Contract 1.2.
+	ReasonResumeOff      = "resume_off"      // the switch resume is off for the sender
+	ReasonSessionBusy    = "session_busy"    // a process still holds the session
+	ReasonUnknownSession = "unknown_session" // no such session, or nothing to resume it with
+	ReasonTranscriptOff  = "transcript_off"  // the switch transcripts is off for the caller
+	ReasonTranscriptGone = "transcript_gone" // the agent's transcript file no longer exists
+	ReasonSessionsOff    = "sessions_off"    // the switch sessions is off for the caller
 )
 
 // PairDevice is one device that joins the owner's device group.
@@ -390,19 +438,25 @@ type PairInbox struct {
 }
 
 // InboxFeatures are the features an Inbox node implements.
-var InboxFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull}
+var InboxFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
+	FeatSession, FeatTranscript, FeatResume}
 
 // Query is the argument object of inbox.query/1. Op selects the operation;
 // the other fields belong to the operations that name them.
 type Query struct {
-	Op     string `json:"op"`               // agents, pending, messages, get, devices; 1.1: tasks, task, sync, hello
+	Op     string `json:"op"`               // agents, pending, messages, get, devices; 1.1: tasks, task, sync, hello; 1.2: sessions, session, transcript, entry
 	Thread string `json:"thread,omitempty"` // messages
-	Before int64  `json:"before,omitempty"` // messages: received before this time (0: the newest)
-	Limit  int    `json:"limit,omitempty"`  // messages, tasks: at most 50
-	ID     string `json:"id,omitempty"`     // get, task
+	Before int64  `json:"before,omitempty"` // messages: received before this time (0: the newest); session: turns below this number; transcript: entries below this seq
+	Limit  int    `json:"limit,omitempty"`  // messages, tasks, sessions, session: at most 50; transcript: at most 100
+	ID     string `json:"id,omitempty"`     // get, task, session
 
-	State string `json:"state,omitempty"` // tasks: open (default), ended, all
-	Since int64  `json:"since,omitempty"` // tasks: updated at or after (Unix seconds); sync: the cursor of the previous answer
+	State string `json:"state,omitempty"` // tasks: open (default), ended, all; sessions: open, recent (default), all
+	Since int64  `json:"since,omitempty"` // tasks, sessions: updated at or after (Unix seconds); sync: the cursor of the previous answer
+
+	// Contract 1.2.
+	Session string `json:"session,omitempty"` // transcript, entry: the session key
+	After   int64  `json:"after,omitempty"`   // transcript: entries above this seq (exclusive; not with before)
+	Seq     int64  `json:"seq,omitempty"`     // entry: the entry
 
 	// hello: what the caller (or, for a registrar, a device it registered)
 	// declares. Features replace the declared set; the highest risk can

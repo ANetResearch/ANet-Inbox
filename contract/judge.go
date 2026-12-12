@@ -50,6 +50,9 @@ func Judge(a *Ask, ans *Answer, s Surface, now int64) (Verdict, string) {
 	if choice == a.Deny {
 		v.State = verdictState(a, true)
 		v.Choice = &choice
+		if a.Type == AskApproval && len(ans.Text) <= MaxNoteBytes {
+			v.Text = ans.Text // the owner's note on a denial (1.2: passed to the agent)
+		}
 		return v, ""
 	}
 	switch a.Form {

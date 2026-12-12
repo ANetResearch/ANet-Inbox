@@ -60,7 +60,7 @@ func TestRemote(t *testing.T) {
 		t.Fatalf("upstream %+v", u)
 	}
 	member, ok, _ := R.Store().Device(localAID)
-	if !ok || member.Kind != contract.DeviceDesktop || member.Contract != "1.1" || !member.Has(contract.FeatQuestion) || !member.Has(contract.FeatTask) {
+	if !ok || member.Kind != contract.DeviceDesktop || member.Contract != contract.Version || !member.Has(contract.FeatQuestion) || !member.Has(contract.FeatTask) {
 		t.Fatalf("L at R %+v", member)
 	}
 	if ok, _ := node.New(local.node.dir).Allowed(remoteAID); !ok {

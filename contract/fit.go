@@ -120,6 +120,7 @@ func Fit(m Message, l Limits) Message {
 		t := *m.Task
 		t.Title = Clip(t.Title, MaxTitleBytes)
 		t.From, t.Host = Clip(t.From, MaxNameBytes), Clip(t.Host, MaxNameBytes)
+		t.Prompt = Clip(t.Prompt, min(MaxPromptBytes, l.Text))
 		out.Task = &t
 	}
 	if m.Status != nil {

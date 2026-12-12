@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ANetResearch/ANet-Inbox/contract/schema/message.schema.json",
-  "title": "ANet Inbox contract 1.1: the argument object of message.send/1",
-  "description": "Receivers ignore unknown fields and treat an unknown kind as text. The fields marked 1.1 are optional; a receiver treats a 1.1 field whose value it does not know as absent. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at, the forms and their types, the bounds of multi) are in contract/validate.go (ValidateAsk, CheckAsk).",
+  "title": "ANet Inbox contract 1.2: the argument object of message.send/1",
+  "description": "Receivers ignore unknown fields and treat an unknown kind as text. The fields marked 1.1 and 1.2 are optional; a receiver treats a 1.1 field whose value it does not know as absent. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at, the forms and their types, the bounds of multi) are in contract/validate.go (ValidateAsk, CheckAsk).",
   "type": "object",
   "required": [
     "id",
@@ -117,9 +117,32 @@
         "after": {
           "$ref": "#/$defs/id",
           "description": "1.1. The ended task this one follows up."
+        },
+        "session": {
+          "type": "string",
+          "pattern": "^s-[a-z2-7]{16}$",
+          "description": "1.2. The opaque key of the agent session the task is a turn of; only to receivers with the feature session."
+        },
+        "turn": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1.2. The ordinal of the turn in its session."
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "1.2. The turn's prompt, masked, at most 1000 bytes; when the routing policy's prompts allows it for the receiver; never to cards."
+        },
+        "origin": {
+          "type": "string",
+          "examples": [
+            "owner",
+            "system"
+          ],
+          "description": "1.2. owner: typed by a person; system: text the agent's harness injected as a prompt. A receiver treats another value as absent."
         }
       },
-      "description": "1.0: the parameters of kind task (trust, due, op, ctx). 1.1: on any message about a task, the task object."
+      "description": "1.0: the parameters of kind task (trust, due, op, ctx). 1.1: on any message about a task, the task object. 1.2: session, turn, prompt and origin for a turn of an agent session."
     },
     "status": {
       "type": "object",
@@ -257,9 +280,11 @@
             "enum": [
               "once",
               "task",
-              "timed"
+              "timed",
+              "session"
             ]
-          }
+          },
+          "description": "session: 1.2; removed for receivers without the feature session."
         },
         "reason": {
           "type": "string"
@@ -344,8 +369,10 @@
           "enum": [
             "once",
             "task",
-            "timed"
-          ]
+            "timed",
+            "session"
+          ],
+          "description": "session: 1.2, for the rest of the agent session (the same tool; Bash: the same command); only from receivers of 1.2 with session, at most medium risk."
         },
         "until": {
           "type": "integer",
@@ -458,6 +485,10 @@
           "$ref": "#/$defs/id"
         }
       }
+    },
+    "resume": {
+      "type": "boolean",
+      "description": "1.2. With kind text and reply_to naming a turn of an agent session: resume the session when no process runs it (a device with the feature resume)."
     }
   },
   "allOf": [

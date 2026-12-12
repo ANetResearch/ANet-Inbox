@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ANetResearch/ANet-Inbox/contract/schema/session.schema.json",
+  "title": "ANet Inbox contract 1.2: the answers of the queries sessions, session, transcript and entry",
+  "description": "Each answer is at most 256 KiB. Texts are masked by the Inbox's redaction rules when they are read. A receiver ignores fields it does not know and treats an unknown value of an enumerated field as absent.",
+  "oneOf": [
+    { "$ref": "#/$defs/sessions" },
+    { "$ref": "#/$defs/session" },
+    { "$ref": "#/$defs/transcript" },
+    { "$ref": "#/$defs/entryDetail" }
+  ],
+  "$defs": {
+    "sessionKey": { "type": "string", "pattern": "^s-[a-z2-7]{16}$" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,23}$" },
+    "sessions": {
+      "type": "object",
+      "description": "The answer of sessions: newest updated first.",
+      "required": ["sessions", "more"],
+      "properties": {
+        "sessions": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/sessionInfo" } },
+        "more": { "type": "boolean" }
+      }
+    },
+    "sessionInfo": {
+      "type": "object",
+      "required": ["id", "thread", "app", "state", "started", "updated", "turns", "waiting", "last", "transcript", "resumable"],
+      "properties": {
+        "id": { "$ref": "#/$defs/sessionKey" },
+        "thread": { "type": "string" },
+        "app": { "type": "string", "examples": ["claude-code"] },
+        "agent": { "type": "string" },
+        "host": { "type": "string", "description": "The name of the Inbox." },
+        "label": { "type": "string", "description": "The base name of the session's working directory." },
+        "title": { "type": "string", "maxLength": 120, "description": "The first line of the session's first owner prompt, else the agent's own summary." },
+        "state": { "type": "string", "examples": ["working", "waiting", "idle", "ended"] },
+        "started": { "type": "integer" },
+        "updated": { "type": "integer" },
+        "turns": { "type": "integer", "minimum": 0 },
+        "task": { "$ref": "#/$defs/id", "description": "The latest turn." },
+        "waiting": { "type": "array", "items": { "$ref": "#/$defs/id" }, "description": "The session's open requests." },
+        "last": {
+          "type": "object",
+          "properties": {
+            "prompt": { "type": "string", "maxLength": 300, "description": "Present when the routing policy's prompts allows it for the caller." },
+            "reply": { "type": "string", "maxLength": 300 },
+            "step": { "type": "string", "description": "The latest milestone, n/of text." },
+            "tool": { "type": "string", "maxLength": 120, "description": "Name: label of the tool the agent ran most recently, while a turn is open." },
+            "at": { "type": "integer" }
+          }
+        },
+        "transcript": { "type": "boolean", "description": "The caller may call transcript for this session now." },
+        "resumable": { "type": "boolean", "description": "The caller may resume this session now." }
+      }
+    },
+    "session": {
+      "type": "object",
+      "description": "The answer of session: the session and its turns, newest first.",
+      "required": ["session", "turns", "more"],
+      "properties": {
+        "session": { "$ref": "#/$defs/sessionInfo" },
+        "turns": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/turn" } },
+        "more": { "type": "boolean", "description": "Older turns exist." }
+      }
+    },
+    "turn": {
+      "type": "object",
+      "required": ["task", "n", "title", "origin", "state", "started", "steps", "waiting"],
+      "properties": {
+        "task": { "$ref": "#/$defs/id" },
+        "n": { "type": "integer", "minimum": 1 },
+        "title": { "type": "string", "maxLength": 120 },
+        "prompt": { "type": "string", "maxLength": 1000 },
+        "origin": { "type": "string", "examples": ["owner", "system"] },
+        "state": { "type": "string", "examples": ["working", "waiting", "done", "failed", "cancelled"] },
+        "started": { "type": "integer" },
+        "ended": { "type": "integer" },
+        "result": { "type": "string", "maxLength": 1500 },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["step", "at"],
+            "properties": { "step": { "type": "string" }, "n": { "type": "integer" }, "of": { "type": "integer" }, "at": { "type": "integer" } }
+          }
+        },
+        "waiting": { "type": "array", "items": { "$ref": "#/$defs/id" } }
+      }
+    },
+    "transcript": {
+      "type": "object",
+      "description": "The answer of transcript: entries oldest first; first and last are the seq bounds of the page; more says that older entries exist (newest page, before) or newer ones (after).",
+      "required": ["entries", "first", "last", "more"],
+      "properties": {
+        "entries": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/entry" } },
+        "first": { "type": "integer" },
+        "last": { "type": "integer" },
+        "more": { "type": "boolean" }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["seq", "at", "role"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "at": { "type": "integer" },
+        "turn": { "type": "integer", "minimum": 1, "description": "Absent before the Inbox recorded the session's turns." },
+        "role": { "type": "string", "examples": ["user", "agent", "tool", "event"] },
+        "text": { "type": "string", "description": "At most 4000 characters." },
+        "cut": { "type": "boolean" },
+        "tool": {
+          "type": "object",
+          "required": ["id", "name", "label", "state"],
+          "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "label": { "type": "string", "maxLength": 120 },
+            "state": { "type": "string", "examples": ["running", "done", "error", "denied"] }
+          }
+        },
+        "sub": { "type": "boolean", "description": "The work of a subagent." }
+      }
+    },
+    "entryDetail": {
+      "description": "The answer of entry: the entry, and for a tool call its input, a diff of a file edit and, when the owner allows it, the output; each at most 16 KiB with a mark when cut.",
+      "allOf": [
+        { "$ref": "#/$defs/entry" },
+        {
+          "type": "object",
+          "properties": {
+            "input": { "type": "string" },
+            "input_cut": { "type": "boolean" },
+            "diff": { "type": "string" },
+            "diff_cut": { "type": "boolean" },
+            "output": { "type": "string" },
+            "output_cut": { "type": "boolean" }
+          }
+        }
+      ]
+    }
+  }
+}

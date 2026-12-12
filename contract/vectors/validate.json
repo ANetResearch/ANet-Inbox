@@ -1,5 +1,5 @@
 {
-  "contract": "ANet Inbox contract 1.1",
+  "contract": "ANet Inbox contract 1.2",
   "about": "Arguments of message.send/1 and whether a receiver accepts them. code is the error code of a refusal.",
   "cases": [
     {"name": "text", "valid": true,
@@ -50,6 +50,15 @@
      "message": {"id": "m-000244", "kind": "answer", "at": 1796800260, "reply_to": "a-3f8qabcdefghijkl", "answer": {"choice": 1, "via": "car"}}},
     {"name": "1.1 owner text to a task", "valid": true,
      "message": {"id": "m-000245", "kind": "text", "at": 1796800300, "reply_to": "t-9x4cpd2m7q1rjv0z", "text": "Also update the release notes."}},
+    {"name": "1.2 text that resumes a session", "valid": true,
+     "message": {"id": "m-000246", "kind": "text", "at": 1796800300, "reply_to": "t-9x4cpd2m7q1rjv0z", "text": "Now tag the release.", "resume": true}},
+    {"name": "1.2 answer for the rest of the session", "valid": true,
+     "message": {"id": "m-000247", "kind": "answer", "at": 1796800260, "reply_to": "a-3f8qabcdefghijkl", "answer": {"choice": 0, "scope": "session", "via": "app"}}},
+    {"name": "1.2 approval that offers the scope session, about a session turn", "valid": true,
+     "message": {"id": "a-5f8qabcdefghijkl", "kind": "ask", "at": 1796800200, "reply_to": "t-9x4cpd2m7q1rjv0z", "thread": "claude:anet-card", "agent": "Claude Code", "pri": 2,
+                 "text": "Bash: go test ./...",
+                 "task": {"title": "Run the tests", "app": "claude-code", "session": "s-k3m7q2xw7d4ha5ze", "turn": 7, "prompt": "Run the tests", "origin": "owner"},
+                 "ask": {"type": "approval", "risk": 1, "category": "exec", "expires": 1796800500, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once", "session"]}}},
 
     {"name": "id too long", "valid": false, "code": "bad_id",
      "message": {"id": "m-0123456789012345678901", "kind": "text", "at": 1796800000, "text": "x"}},
@@ -74,6 +83,10 @@
     {"name": "1.1 answer with neither choice nor text", "valid": false, "code": "bad_answer",
      "message": {"id": "m-3", "kind": "answer", "at": 1796800000, "reply_to": "a-1", "answer": {"via": "app"}}},
     {"name": "1.1 answer with a choice beyond the last option", "valid": false, "code": "bad_answer",
-     "message": {"id": "m-4", "kind": "answer", "at": 1796800000, "reply_to": "a-1", "answer": {"choices": [0, 9]}}}
+     "message": {"id": "m-4", "kind": "answer", "at": 1796800000, "reply_to": "a-1", "answer": {"choices": [0, 9]}}},
+    {"name": "1.2 high risk with the scope session", "valid": false, "code": "bad_ask",
+     "message": {"id": "a-6", "kind": "ask", "at": 1796800000, "text": "x", "ask": {"type": "approval", "risk": 2, "expires": 1796800300, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once", "session"]}}},
+    {"name": "1.2 an unknown scope", "valid": false, "code": "bad_answer",
+     "message": {"id": "m-5", "kind": "answer", "at": 1796800000, "reply_to": "a-1", "answer": {"choice": 0, "scope": "forever"}}}
   ]
 }

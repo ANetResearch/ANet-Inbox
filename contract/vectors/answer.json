@@ -1,5 +1,5 @@
 {
-  "contract": "ANet Inbox contract 1.1",
+  "contract": "ANet Inbox contract 1.2",
   "about": "How an Inbox judges an answer (contract.Judge): the request, the answer, the surface of the device that answers (its highest risk, and whether it shows details) and the time now. The result is the verdict, or the reason of the refusal in the acknowledgement.",
   "now": 1796800300,
   "surfaces": {
@@ -11,6 +11,7 @@
     "high":      {"type": "approval", "risk": 2, "category": "delete", "expires": 1796800500, "options": ["Allow once", "Deny"], "deny": 1},
     "p0raw":     {"type": "approval", "risk": 0, "kind": "p0raw", "expires": 1796800500, "options": ["Allow once", "Deny"], "deny": 1},
     "plan":      {"type": "approval", "form": "plan", "category": "other", "risk": 1, "expires": 1796800500, "options": ["Approve plan", "Keep planning"], "deny": 1},
+    "session":   {"type": "approval", "risk": 1, "category": "exec", "expires": 1796800500, "options": ["Allow once", "Deny"], "deny": 1, "scopes": ["once", "session"]},
     "choice":    {"type": "choice", "risk": 0, "expires": 1796800500, "options": ["Stable", "Beta", "Skip"], "deny": 2},
     "question":  {"type": "choice", "form": "question", "risk": 0, "expires": 1796800500, "free": 20, "options": ["Stable", "Pre-release", "Skip"], "deny": 2},
     "multi":     {"type": "choice", "form": "multi", "risk": 0, "expires": 1796800500, "multi": {"min": 1, "max": 2}, "options": ["Docs", "Tests", "Release", "Skip"], "deny": 3},
@@ -109,6 +110,20 @@
     {"name": "the option Answer without values", "ask": "questions", "surface": "phone", "answer": {"choice": 0},
      "reason": "bad_values"},
     {"name": "several questions skipped", "ask": "questions", "surface": "card", "answer": {"choice": 1},
-     "verdict": {"state": "chosen", "choice": 1}}
+     "verdict": {"state": "chosen", "choice": 1}},
+    {"name": "1.2 phone allows for the rest of the session", "ask": "session", "surface": "phone", "answer": {"choice": 0, "scope": "session", "via": "app"},
+     "verdict": {"state": "allowed", "choice": 0, "scope": "session"}},
+    {"name": "1.2 the scope session from a notification", "ask": "session", "surface": "phone", "answer": {"choice": 0, "scope": "session", "via": "notification"},
+     "reason": "scope_not_allowed"},
+    {"name": "1.2 card may not allow for the session", "ask": "session", "surface": "card", "answer": {"choice": 0, "scope": "session"},
+     "reason": "scope_not_allowed"},
+    {"name": "1.2 the scope session where the request does not offer it", "ask": "approval", "surface": "phone", "answer": {"choice": 0, "scope": "session", "via": "app"},
+     "reason": "scope_not_allowed"},
+    {"name": "1.2 the scope session for high risk", "ask": "high", "surface": "phone", "answer": {"choice": 0, "scope": "session", "hold": true},
+     "reason": "scope_not_allowed"},
+    {"name": "1.2 a denial keeps the owner's note", "ask": "session", "surface": "phone", "answer": {"choice": 1, "text": "Deploy after the review.", "via": "app"},
+     "verdict": {"state": "denied", "choice": 1, "text": "Deploy after the review."}},
+    {"name": "1.2 a skipped question keeps no text", "ask": "question", "surface": "phone", "answer": {"choice": 2, "text": "ignored"},
+     "verdict": {"state": "chosen", "choice": 2}}
   ]
 }

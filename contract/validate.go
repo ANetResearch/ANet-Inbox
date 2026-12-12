@@ -114,7 +114,7 @@ func Validate(m *Message) error {
 		if err := validateAnswer(m.Answer); err != nil {
 			return err
 		}
-		if s := m.Answer.Scope; s != "" && s != ScopeOnce && s != ScopeTask && s != ScopeTimed {
+		if s := m.Answer.Scope; s != "" && !knownScope(s) {
 			return bad("bad_answer", "unknown scope %q", s)
 		}
 		if m.Answer.Scope == ScopeTimed && m.Answer.Until <= m.At {
@@ -228,7 +228,7 @@ func ValidateAsk(a *Ask) error {
 		return bad("bad_ask", "option 0 of an approval allows; deny must be another option")
 	}
 	for _, s := range a.Scopes {
-		if s != ScopeOnce && s != ScopeTask && s != ScopeTimed {
+		if !knownScope(s) {
 			return bad("bad_ask", "unknown scope %q", s)
 		}
 	}
@@ -323,6 +323,11 @@ func checkQuestion(q Question) error {
 		}
 	}
 	return nil
+}
+
+// knownScope reports whether s is a scope of the contract (session: 1.2).
+func knownScope(s string) bool {
+	return s == ScopeOnce || s == ScopeTask || s == ScopeTimed || s == ScopeSession
 }
 
 // HighRisk reports whether an ask needs the strongest confirmation: risk 2

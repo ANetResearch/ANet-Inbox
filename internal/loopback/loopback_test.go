@@ -357,7 +357,7 @@ func TestLoopback(t *testing.T) {
 	lim := contract.DefaultLimits(contract.DevicePhone)
 	hello := call[core.Hello](t, n, phoneAID, studioAID, contract.CapQuery, contract.Query{Op: "hello", Contract: "1.1",
 		Features: []string{"ask", "result", "status", "read", "task", "question", "multi", "pull"}, Limits: &lim})
-	if hello.Inbox.Contract != "1.1" || !hello.Device.Has(contract.FeatPull) {
+	if hello.Inbox.Contract != contract.Version || contract.Agreed(hello.Device.Contract, hello.Inbox.Contract) != "1.1" || !hello.Device.Has(contract.FeatPull) {
 		t.Fatalf("hello %+v", hello)
 	}
 

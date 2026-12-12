@@ -64,7 +64,10 @@ func (t Texts) ResultLabel(state string) string {
 //   - close only to receivers with ask, status only to receivers with
 //     status (its event, percentage and request only to 1.1 receivers), a
 //     result as a notice to receivers without result;
-//   - the task object only to receivers with task;
+//   - the task object only to receivers with task, and its session fields
+//     of 1.2 (session, turn, prompt, origin) only to receivers of 1.2 with
+//     session; a card never receives a prompt;
+//   - the answer scope session only to receivers of 1.2 with session;
 //   - plain text for cards.
 func Shape(m Message, r Receiver, tx Texts) (Message, bool) {
 	if r.Kind == DeviceRegistrar {
@@ -113,6 +116,16 @@ func Shape(m Message, r Receiver, tx Texts) (Message, bool) {
 	}
 	if out.Task != nil && out.Kind != KindTask && !r.Has(FeatTask) {
 		out.Task = nil
+	}
+	if out.Task != nil && out.Kind != KindTask {
+		t := *out.Task
+		if !sessions(r) {
+			t.Session, t.Turn, t.Prompt, t.Origin = "", 0, "", ""
+		}
+		if r.Kind == DeviceCard {
+			t.Prompt = ""
+		}
+		out.Task = &t
 	}
 	if r.Kind == DeviceCard && (out.Kind == KindResult || out.Kind == KindNotice || out.Kind == KindText) {
 		out.Text = Plain(out.Text)
@@ -186,6 +199,12 @@ func shapeAsk(m Message, r Receiver) (Message, bool) {
 	case "", FormConfirm, FormPlan:
 		keep = AtLeast(r.Contract, "1.1")
 	}
+	if !sessions(r) && slices.Contains(a.Scopes, ScopeSession) {
+		a.Scopes = slices.DeleteFunc(slices.Clone(a.Scopes), func(s string) bool { return s == ScopeSession })
+		if len(a.Scopes) == 0 {
+			a.Scopes = nil
+		}
+	}
 	switch {
 	case spoken:
 		a.Multi, a.Questions, a.Default, a.Src = nil, nil, nil, ""
@@ -202,6 +221,9 @@ func shapeAsk(m Message, r Receiver) (Message, bool) {
 	out.Ask = &a
 	return out, true
 }
+
+// sessions reports whether a receiver reads the session fields of 1.2.
+func sessions(r Receiver) bool { return r.Has(FeatSession) && Honoured(r.Contract, FeatSession) }
 
 // cleanHeader keeps a question's header on one line.
 func cleanHeader(s string) string { return strings.Join(strings.Fields(s), " ") }

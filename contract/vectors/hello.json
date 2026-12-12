@@ -1,0 +1,18 @@
+{
+  "contract": "ANet Inbox contract 1.2",
+  "about": "Version negotiation with hello: the version in effect is the lower of the device's declared version and the Inbox's (contract.Agreed); the features of 1.2 count only at 1.2 or later (contract.Honoured).",
+  "cases": [
+    {"name": "1.2 device, 1.2 Inbox", "device": "1.2", "inbox": "1.2", "features": ["ask", "pull", "session", "transcript", "resume"],
+     "agreed": "1.2", "honoured": ["ask", "pull", "session", "transcript", "resume"]},
+    {"name": "1.2 device, 1.1 Inbox (ANet Inbox 0.3.1 and earlier)", "device": "1.2", "inbox": "1.1", "features": ["ask", "pull", "session", "transcript", "resume"],
+     "agreed": "1.1", "honoured": ["ask", "pull"]},
+    {"name": "1.1 device, 1.2 Inbox", "device": "1.1", "inbox": "1.2", "features": ["ask", "pull"],
+     "agreed": "1.1", "honoured": ["ask", "pull"]},
+    {"name": "1.1 device that declares a feature of 1.2", "device": "1.1", "inbox": "1.2", "features": ["ask", "session"],
+     "agreed": "1.1", "honoured": ["ask"]},
+    {"name": "device that declared no version", "device": "", "inbox": "1.2", "features": [],
+     "agreed": "1.0", "honoured": []},
+    {"name": "later device, 1.2 Inbox", "device": "1.3", "inbox": "1.2", "features": ["session"],
+     "agreed": "1.2", "honoured": ["session"]}
+  ]
+}
