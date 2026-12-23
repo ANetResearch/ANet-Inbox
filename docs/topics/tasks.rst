@@ -148,3 +148,112 @@ Threads
 Every message belongs to a thread. An agent that only takes tasks of its own
 thread passes ``--thread`` (``thread`` in the MCP tool); the Claude Code hooks
 use ``claude:<directory>``.
+
+.. _start-task:
+
+Starting work in a project (1.3)
+================================
+
+A device of 1.3 with the feature ``start`` starts a task in a project of
+this computer with a ``task`` message whose ``task.op`` is ``new``:
+
+.. code-block:: json
+
+   {"id": "t-n13", "kind": "task", "at": 1796800000,
+    "text": "Fix the broken link on the home page",
+    "task": {"op": "new", "project": "p-web", "role": "writer"}}
+
+``text`` is the instruction. ``project`` is the key of a project from the
+query ``projects``; without it the task runs in the folder *ANet Tasks*.
+``role`` is the key of an agent role from the same query. The device first
+reads what it may offer:
+
+``{"op": "projects"}``
+    ``projects``: the projects opened in ANet One on this computer within
+    the last 30 days, and the folder *ANet Tasks* (``tasks``: true, listed
+    first), the others by the time they were last opened, newest first; each
+    with ``id``, ``name`` and ``opened``. ``roles``: the agent roles
+    (``id``, ``name``). ``app``: ``anet-one`` when ANet One takes new tasks
+    on this computer, else empty, in which case the lists are empty and a
+    new task goes to the Inbox's other agents. A project's path never
+    leaves the computer. Cards and registrars are refused with
+    ``not_owner``.
+
+The Inbox refuses (acknowledgement ``task`` ``refused``) a project it does
+not list with ``unknown_project``, a role it does not list with
+``unknown_role``, and a card, a registrar or another person's Inbox with
+``not_owner``; another folder is added on the computer itself, in ANet
+One. Otherwise the acknowledgement has ``task`` ``accepted`` and
+``task_id``, the message's id. When ANet One is registered on this computer
+(:doc:`../reference/local-api`) it takes the task and reports which
+session works on it, so that the device follows the task as that session's
+turn; otherwise the task waits for the Inbox's agents as any task from a
+device does (``tasks next``, the scheduler, an MCP client). When ANet One
+unregisters, the tasks it has not taken go to the other agents.
+
+.. _delegation:
+
+Delegation between the owner's computers (1.3)
+==============================================
+
+An agent on one of the owner's computers may hand a part of its work to
+the agents of another computer of the owner's: a computer whose Inbox this
+one joined as a desktop (:doc:`members`), or a desktop of this Inbox's
+own group. The delegating application (ANet One) asks its Inbox with
+``POST /v1/delegations``; the Inbox sends the other computer's Inbox a
+``task`` message whose ``task.op`` is ``delegate``:
+
+.. code-block:: json
+
+   {"id": "d-0001", "kind": "task", "at": 1796800000, "thread": "anet-one",
+    "text": "Check the figures",
+    "task": {"op": "delegate", "title": "Check the figures",
+             "brief": "Compare the figures with last quarter.",
+             "project": "p-fin", "role": "analyst", "notify": true,
+             "parent": "t-parent",
+             "ref": "bafyrei…/s-k3m7q2xw7d4ha5ze",
+             "parent_title": "Quarterly report"}}
+
+``brief`` is the hand-over: what the other agent needs to know, masked, at
+most 12 KiB (the message as a whole stays within the 16 KiB of
+``message.send/1``). ``project`` and ``role`` are keys of the receiving
+computer's query ``projects``. ``notify`` says whether the delegating agent
+wants to be woken by the result. ``parent``, ``ref`` and ``parent_title``
+name the delegating task and its session.
+
+The receiving Inbox accepts the subtask only when all of these hold;
+otherwise the acknowledgement has ``task`` ``refused`` with the reason:
+
+* the sender is one of the owner's computers (an upstream that is not a
+  collaborator, or a desktop of the group): else ``not_owner``;
+* the owner turned on the switch *accept work from agents on* the sending
+  computer on the receiving one (off by default; ``anet-inbox computers
+  accept NAME on``, or ``POST /v1/computers/accept``): else
+  ``delegation_off``;
+* fewer than eight subtasks from that computer are open: else
+  ``too_many``;
+* the project and role are listed: else ``unknown_project`` or
+  ``unknown_role``.
+
+An accepted subtask is a task of the receiving Inbox with the sending
+computer's name as its origin. It counts as work without the owner present:
+its requests follow the receiving Inbox's rules for an absent owner and
+reach the owner's devices with both titles. The receiving Inbox routes it
+to ANet One when ANet One is registered there, else to its agents. A
+subtask received this way does not delegate again: a second hop is refused
+with ``one_hop`` on the computer that would send it.
+
+The receiving Inbox sends the subtask's progress (``status``, at most one
+every ten seconds) and its outcome (``result``) to the delegating Inbox,
+with ``reply_to`` naming the delegation's id. A ``task`` message with
+``task.op`` ``cancel`` and ``reply_to`` the delegation's id cancels it.
+
+On the delegating computer a delegation has the state ``sent`` until the
+other computer acknowledges it, then ``accepted``, and finally ``done``,
+``failed``, ``cancelled`` or ``refused`` (with ``reason``). When the other
+computer cannot be reached, the delivery queue tries again as for any
+message (:doc:`delivery`) and then once an hour; a delegation still not
+accepted after 24 hours ends as ``unstarted`` with
+the reason ``unreachable``, and the delegating agent is told that the
+subtask could not be started. The delegating session counts its
+delegations among its children (:ref:`subtasks`).

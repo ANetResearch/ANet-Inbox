@@ -47,6 +47,7 @@ Basic concepts
    :hidden:
 
    topics/contract
+   topics/sessions
    topics/devices
    topics/routing
    topics/requests
@@ -56,9 +57,13 @@ Basic concepts
    topics/collaborators
 
 :doc:`topics/contract`
-    Contract 1.2: the capability calls and message kinds that every device
+    Contract 1.3: the capability calls and message kinds that every device
     and Inbox exchange, the session queries, and how each receiver's
     version is respected.
+
+:doc:`topics/sessions`
+    Following sessions as they change: cursors, waiting reads, presence,
+    subtasks and the copies of ANet One sessions.
 
 :doc:`topics/devices`
     The owner's device group, pairing, versions, features and per-device
@@ -74,7 +79,8 @@ Basic concepts
 
 :doc:`topics/tasks`
     Tasks from devices and from agents, turns, progress, the owner's texts
-    and results.
+    and results; starting work in a project and delegating between the
+    owner's computers.
 
 :doc:`topics/delivery`
     The delivery queue, held and coalesced entries, devices that fetch,

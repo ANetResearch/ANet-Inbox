@@ -306,6 +306,39 @@ on only for the Inboxes whose conversations the owner wants on their
 devices, and ``transcripts_tool_output`` only where tool output may leave
 the computer.
 
+The copies of ANet One sessions (:doc:`sessions`) follow the same
+switches: ANet One publishes them only while at least one device may read
+transcripts, includes a tool's output only while at least one such device
+may read tool output, and the Inbox deletes every copy as soon as a change
+of the policy, or the removal of a device, leaves no device that may read
+transcripts.
+
+.. _presence-routing:
+
+Presence (1.3)
+==============
+
+Devices of contract 1.3 with the feature ``presence`` report what the
+owner is looking at (:ref:`presence`); ANet One reports the same for the
+desktop. A device is *active* while it reported within the last 180
+seconds and was visible. For a notice, a text or a result about a task,
+after the switches above have decided which devices receive it and how:
+
+1. When an active device shows the task (its ``focus`` is the task, its
+   session, its parent task or the parent's session), every device
+   receives the message without an alert, as the owner already sees it.
+2. Otherwise, when any device is active, the most recently active one
+   alerts as the policy decides and the others receive the message without
+   an alert. When that device is the desktop of this computer, the owner's
+   phones do not alert.
+3. Otherwise, when no device is active, the policy decides as before,
+   including the wake of phones that fetch (:ref:`phone-wake`).
+
+Requests are not affected: the rules for requests, and for an owner away
+from the terminal (:doc:`requests`), stay as they are. Progress is not
+affected either. Presence lowers alerts only; it never raises a priority
+and never adds a device.
+
 .. _phone-wake:
 
 Waking phones

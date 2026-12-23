@@ -2,6 +2,52 @@
 Release notes
 =============
 
+0.4.0 (unreleased)
+==================
+
+Contract 1.3: live sessions, presence, subtasks, starting work in a
+project and delegation between the owner's computers.
+
+* Contract 1.3 (:doc:`topics/contract`) extends 1.2 additively; devices of
+  1.0 to 1.2 receive what they received before. A device of 1.3 declares
+  the features ``live``, ``presence``, ``subtasks`` and ``start`` with
+  ``hello``; an Inbox that joins another as a desktop declares
+  ``delegate``. ``message.send/1`` and ``inbox.query/1`` are unchanged in
+  name and limits.
+* Cursors (:doc:`topics/sessions`): ``transcript``, ``session`` and
+  ``sessions`` take ``since`` as ``{"epoch", "rev"}`` and answer with the
+  changes after it: entries added or changed in place, ordered by
+  ``seq``, and the entries removed (reported for seven days). A foreign
+  epoch, or a revision outside the session's range, is answered with
+  ``reset`` and the newest page.
+* Waiting reads: ``wait_s`` (at most 15 seconds) holds the query until
+  something changes; one per device and session, four per device
+  (``wait_limit``). The Inbox indexes a transcript as soon as the agent's
+  hooks report activity.
+* Presence: the query ``presence`` and waiting reads tell the Inbox what
+  the owner sees. A notice, text or result about a task the owner is
+  looking at alerts no device; otherwise only the most recently active
+  device alerts (:ref:`presence-routing`). Requests keep their rules.
+* Subtasks: the task object carries ``parent``, ``ref`` (the global
+  session reference) and ``parent_title``; sessions carry ``parent``,
+  ``ref`` and ``children``; ``sessions`` takes ``roots``.
+* Starting work from a device (:ref:`start-task`): ``task.op`` ``new``
+  with ``project`` and ``role``, and the query ``projects`` (the projects
+  opened in ANet One within 30 days and the folder *ANet Tasks*). Unknown
+  projects and roles are refused.
+* Delegation (:ref:`delegation`): ``task.op`` ``delegate`` between the
+  owner's computers, accepted only where the owner turned on *accept work
+  from agents on* the sending computer (``anet-inbox computers``); one hop;
+  the result returns with ``reply_to``; a delegation not accepted within 24
+  hours ends as ``unstarted``.
+* The local interface for ANet One (:ref:`local-one`, :ref:`local-computers`):
+  registration, projects, work, compact copies of sessions kept only while
+  a device may read transcripts, desktop presence, computers and
+  delegations. ``POST /v1/query`` passes the request's context, so a
+  waiting read ends with its caller.
+* The store gains migration 5 (session cursors, tombstones, task parents
+  and routes, delegations).
+
 0.3.2 (2026-12-12)
 ==================
 

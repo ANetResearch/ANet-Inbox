@@ -184,6 +184,16 @@ See :doc:`../topics/members`.
 ``anet-inbox upstreams task AID ID [--refresh]``
     One mirrored task with its conversation.
 
+``anet-inbox computers [list]``
+    The owner's other computers (1.3): the Inboxes this computer belongs
+    to and the desktops of this Inbox's group, with whether this computer
+    accepts work from their agents.
+
+``anet-inbox computers accept NAME|AID on|off``
+    Turns the switch *accept work from agents on* that computer on or off
+    (off by default). While it is on, the agents on that computer may
+    delegate subtasks to this one (:ref:`delegation`).
+
 Agents
 ======
 

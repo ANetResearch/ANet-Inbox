@@ -211,7 +211,10 @@ The owner's tasks, policy and grants
        across restarts) it counts as a device of this Inbox's contract with
        every feature. The owner's switches of the class ``desktop``
        (:doc:`../topics/routing`), or of a device override for the Inbox's
-       own AID, decide what it may read.
+       own AID, decide what it may read. In 1.3 the cursors and waiting
+       reads (``wait_s``) of :doc:`../topics/sessions` apply; the query
+       ``presence`` reports the desktop's presence as
+       ``POST /v1/one/presence`` does.
    * - ``POST /v1/tasks/{id}/followup``
      - Starts the owner's messages held for an ended turn as a new task of
        the same thread. Returns ``id``; ``task_open`` while the task is
@@ -233,3 +236,272 @@ The owner's tasks, policy and grants
 
 ``GET /v1/status`` also names the contract version and features of the
 Inbox (``contract``, ``features``).
+
+.. _local-one:
+
+ANet One (1.3)
+==============
+
+ANet One on this computer registers with the Inbox, publishes the projects
+a device may start work in, takes the tasks that devices start and that
+the owner's other computers delegate, publishes compact copies of its
+sessions while a device may read them, and reports the presence of its
+window. Every field not listed is ignored; every text is masked by the
+Inbox's rules before it is stored. The tasks it takes are reported on with
+the agent endpoints above (``/v1/agent/tasks/{id}/status``, ``say``,
+``finish``), and the requests of their sessions are made with
+``POST /v1/ask`` with ``task_id``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Endpoint
+     - Purpose
+   * - ``POST /v1/one/hello``
+     - Registers ANet One: ``{"version": "4.11.0"}``. From now on tasks
+       started from devices and delegated subtasks are routed to it.
+       Answers the status (below). Repeat at every start; harmless when
+       repeated.
+   * - ``GET /v1/one/status``
+     - ``inbox`` (``aid``, ``name``, ``version``, ``contract``,
+       ``features``), ``registered``, ``transcripts`` (a device may read
+       transcripts: publish copies of sessions) and ``tool_output`` (a
+       device may read tool output: include it). Read it at start and
+       after every answer that reports a change of ``transcripts``.
+   * - ``POST /v1/one/bye``
+     - Unregisters ANet One (it is removed, or the owner turned the
+       connection off). Tasks it has not taken go to the Inbox's other
+       agents. Answers ``{"ok": true, "tasks": N}``, the number of tasks
+       handed over.
+   * - ``POST /v1/one/projects``
+     - The projects and agent roles (body below). Replaces what was
+       published before. Answers ``{"ok": true}``; refusals ``too_many``
+       (more than 200 projects or 50 roles), ``bad_project``, ``bad_role``.
+   * - ``GET /v1/one/work?wait=S``
+     - Takes the oldest task routed to ANet One, waiting up to ``wait``
+       seconds (at most 60) for one. Answers ``{"work": W}`` or
+       ``{"work": null}``. The task becomes claimed; its devices receive the
+       status *started*.
+   * - ``POST /v1/one/work/{id}/session``
+     - The session that works on a task taken with ``work``:
+       ``{"workspace": WS, "session": ID}``. Answers the session reply
+       (below). Refusals ``unknown_task`` (not a task routed to ANet One),
+       ``bad_session``.
+   * - ``POST /v1/one/sessions``
+     - Creates or updates a session (body below). Answers the session
+       reply. Refusals ``bad_session``, ``bad_state``, ``unknown_task``.
+   * - ``POST /v1/one/sessions/{key}/entries``
+     - Adds, changes and removes entries of the session's copy (body
+       below). Answers the session reply with ``stored``. Refusals
+       ``unknown_session``, ``bad_epoch``, ``bad_entry``, ``too_many``
+       (more than 200 entries and removals in one call).
+   * - ``POST /v1/one/sessions/{key}/delete``, ``DELETE /v1/one/sessions/{key}``
+     - Deletes the session with its copy; its turns remain as tasks
+       without a session. Answers ``{"ok": true}``; ``unknown_session``.
+   * - ``POST /v1/one/presence``
+     - The desktop's presence: ``{"visible": B, "focus": ID}`` (``focus``:
+       a task id or session key, or empty). Answers ``{"ok": true, "time":
+       T}``; ``bad_focus``. Report when the window is shown, hidden or
+       shows another task, and at least every 60 seconds while visible. A
+       visible report also counts as the owner's presence at this computer
+       for 180 seconds (as ``POST /v1/presence``).
+
+Work
+----
+
+A work item ``W`` has:
+
+.. list-table::
+   :widths: 18 82
+
+   * - ``id``
+     - The task's id. Report on it with ``/v1/agent/tasks/{id}/…``.
+   * - ``kind``
+     - ``new`` (started from a device) or ``delegate`` (from another
+       computer).
+   * - ``title``, ``text``
+     - The title, and the owner's instruction or the delegation's brief.
+   * - ``project``, ``role``
+     - The keys ANet One published; ``project`` empty for the folder
+       *ANet Tasks*.
+   * - ``from``
+     - The name of the device, or of the computer that delegated.
+   * - ``parent_title``
+     - For ``delegate``: the title of the delegating task.
+   * - ``notify``
+     - For ``delegate``: whether the delegating agent wants to be woken by
+       the result. The result is returned in any case.
+   * - ``thread``, ``created``
+     - The task's thread and creation time.
+
+Projects
+--------
+
+.. code-block:: json
+
+   {"projects": [
+      {"id": "p-web", "name": "Website", "opened": 1796800000},
+      {"id": "p-tasks", "name": "ANet Tasks", "tasks": true}],
+    "roles": [{"id": "writer", "name": "Writer"}]}
+
+``id`` is a key of at most 64 characters of ``[A-Za-z0-9._:-]``, distinct
+within the list; ``name`` is shown to the owner (at most 64 bytes; spaces
+are collapsed); ``opened`` is when the project was last opened (Unix
+seconds); ``tasks`` marks the folder *ANet Tasks*, at most one. Paths are
+never published. The query ``projects`` lists the folder and the projects
+opened within 30 days.
+
+Sessions
+--------
+
+A session is named by ANet One's workspace key and session id, each a
+token of at most 128 characters of ``[A-Za-z0-9._:-]``; the Inbox derives
+its session key from them (the key is stable). The body of
+``POST /v1/one/sessions``:
+
+.. list-table::
+   :widths: 18 82
+
+   * - ``workspace``, ``session``
+     - The session.
+   * - ``title``
+     - Its title (first line, masked, at most 120 bytes).
+   * - ``label``
+     - The project's name, shown instead of a directory.
+   * - ``state``
+     - ``working``, ``waiting``, ``idle`` or ``ended``.
+   * - ``agent``
+     - The agent's name (default: the Inbox's agent name).
+   * - ``parent``
+     - ``{"workspace", "session"}`` of the session this one is a subtask
+       of. The latest task of the parent becomes the parent of this
+       session's task.
+   * - ``task``
+     - The Inbox task of the session's latest turn (from ``work`` or
+       ``POST /v1/agent/tasks``). It becomes a turn of the session.
+
+The session reply:
+
+.. list-table::
+   :widths: 18 82
+
+   * - ``session``, ``ref``
+     - The session key and its global reference (``<Inbox AID>/<key>``).
+   * - ``epoch``, ``rev``
+     - The session's cursor (:ref:`cursor`).
+   * - ``transcripts``
+     - A device may read transcripts: keep publishing entries. When false,
+       stop; the Inbox has deleted the copy.
+   * - ``tool_output``
+     - Include tools' output in entries.
+   * - ``full``
+     - The Inbox holds no copy that further entries could continue: send
+       every entry of the session with ``full`` true.
+   * - ``stored``
+     - For ``entries``: the number of changes stored.
+
+Entries
+-------
+
+.. code-block:: json
+
+   {"epoch": "a1", "full": false,
+    "entries": [
+      {"seq": 21, "at": 1796800300, "turn": 3, "role": "agent", "text": "All tests pass now.", "rev": 41},
+      {"seq": 22, "at": 1796800301, "turn": 3, "role": "tool",
+       "tool": {"id": "c7", "name": "Bash", "label": "make check", "state": "done"},
+       "input": "{\"command\":\"make check\"}", "output": "ok", "rev": 44}],
+    "removed": [9]}
+
+``epoch`` is ANet One's numbering of the session's entries (a token of at
+most 32 characters); a new epoch requires ``full``. ``full`` replaces the
+copy with the entries sent (send them in calls of at most 200; the first
+with ``full``, the following without). Each entry is an entry of contract
+1.2 (:ref:`sessions`): ``seq`` (positive, stable within the epoch),
+``at``, ``turn``, ``role`` (``user``, ``agent``, ``tool``, ``event``),
+``text`` and ``cut``, ``tool`` (``id``, ``name``, ``label``, ``state``:
+``running``, ``done``, ``error``, ``denied``; required for ``tool``) and
+``sub``; and its detail: ``input``, ``diff``, ``output`` with
+``input_cut``, ``diff_cut``, ``output_cut``. ``rev`` is ANet One's own
+revision of the entry: an entry whose ``rev`` is not newer than the one
+stored, or whose content is unchanged, is ignored, so that publishing again
+is harmless. ``removed`` lists the ``seq`` of entries removed.
+
+The Inbox masks every text, keeps at most 4,000 characters of a text and
+16 KiB of each detail (marking them cut), keeps ``output`` only while
+``tool_output`` is true, and gives every change the session's next
+revision. While ``transcripts`` is false it stores nothing and deletes
+what it holds.
+
+.. _local-computers:
+
+Computers and delegations (1.3)
+===============================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 64
+
+   * - Endpoint
+     - Purpose
+   * - ``GET /v1/computers``
+     - The owner's other computers: ``computers``, each with ``aid``,
+       ``name``, ``via`` (``upstream``: an Inbox this one joined as a
+       desktop; ``device``: a desktop of this Inbox's group), ``accept``
+       (this computer accepts work from that computer's agents),
+       ``takes`` (that computer takes subtasks: an upstream, or a desktop
+       that declared ``delegate``) and ``last_seen``.
+   * - ``POST /v1/computers/accept``
+     - The switch *accept work from agents on* a computer:
+       ``{"computer": NAME_OR_AID, "accept": B}``. Off by default. Answers
+       the computer; ``unknown_computer``.
+   * - ``POST /v1/delegations``
+     - Delegates a subtask (body below). Answers the delegation, state
+       ``sent``. A repeated ``id`` answers the existing delegation and
+       sends nothing. Refusals ``unknown_computer``, ``not_supported`` (the
+       computer's Inbox is older than 0.4), ``bad_brief`` (empty),
+       ``too_large`` (brief over 12 KiB, or the message over 16 KiB),
+       ``bad_id``, ``bad_session``, ``unknown_task``, ``one_hop`` (the
+       delegating task or session was itself delegated here).
+   * - ``GET /v1/delegations?since=REV&limit=N&wait=S``
+     - The delegations changed after the revision ``since``, in order of
+       revision, at most ``limit`` (default 100, at most 200), waiting up
+       to ``wait`` seconds (at most 60) for a change. Answers
+       ``delegations``, ``rev`` (the cursor for the next call) and
+       ``more``.
+   * - ``GET /v1/delegations/{id}``
+     - One delegation; ``unknown_request``.
+   * - ``POST /v1/delegations/{id}/cancel``
+     - Cancels a delegation: the other computer is asked to cancel the
+       task; a delegation not yet accepted ends as ``cancelled`` at once.
+       Refused with ``task_ended`` when it has ended.
+
+The body of ``POST /v1/delegations``:
+
+.. code-block:: json
+
+   {"id": "d-0001", "computer": "Server", "title": "Check the figures",
+    "brief": "Compare the figures with last quarter.",
+    "project": "p-fin", "role": "analyst", "notify": true,
+    "parent": "t-parent",
+    "session": {"workspace": "ws-1", "session": "sess-1"}}
+
+``id`` is optional (1–23 characters of ``[A-Za-z0-9._:-]``; by default the
+Inbox chooses one); ``computer`` is a name or AID from
+``GET /v1/computers``; ``title`` defaults to the brief's first line;
+``project`` and ``role`` are keys of the other computer's projects;
+``notify`` defaults to true; ``parent`` is the delegating task of this
+Inbox and ``session`` the delegating ANet One session (either names the
+parent; both are optional).
+
+A delegation has ``id``, ``target`` (the other Inbox's AID), ``title``,
+``brief_hash`` (the first 16 bytes of the brief's SHA-256, hexadecimal;
+the brief itself is not kept), ``project``, ``role``, ``notify``,
+``parent_task``, ``parent_session`` (session key), ``state`` (``sent``,
+``accepted``, ``refused``, ``done``, ``failed``, ``cancelled``,
+``unstarted``), ``reason`` (for ``refused`` and ``unstarted``: the other
+computer's refusal, or ``unreachable``), ``remote_task`` (the task's id on
+the other computer), ``step`` (its latest progress), ``result`` (its
+result text), ``created``, ``updated`` and ``rev``. See
+:ref:`delegation`.

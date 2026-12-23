@@ -1,11 +1,12 @@
 ============
-Contract 1.2
+Contract 1.3
 ============
 
 The contract is the set of capability calls that ANet Card, ANetHi, the
 desktop applications and every ANet Inbox exchange through their anet nodes.
-It is versioned as a whole; this page describes version 1.2, which extends
-versions 1.0 and 1.1 without changing them (:ref:`versions`). The Go
+It is versioned as a whole; this page describes version 1.3, which extends
+versions 1.0, 1.1 and 1.2 without changing them (:ref:`versions`).
+:doc:`sessions` describes the live parts of 1.3 in detail. The Go
 package ``github.com/ANetResearch/ANet-Inbox/contract`` implements it, the
 JSON Schemas ``contract/schema/message.schema.json``,
 ``contract/schema/query.schema.json`` and
@@ -38,13 +39,23 @@ resumption of an ended session from a device (:ref:`sessions`). A receiver
 of 1.0 or 1.1 receives exactly what it received before: the fields of 1.2
 reach only receivers that declared 1.2 and the feature ``session``.
 
+Version 1.3 (ANet Inbox 0.4.0) again adds optional fields and new
+operations only: cursors and waiting reads for the session queries, the
+owner's presence, subtasks, starting a task in a project from a device,
+and delegation between the owner's computers (:doc:`sessions`,
+:ref:`start-task`, :ref:`delegation`). Receivers of 1.0 to 1.2 receive
+exactly what they received before: the fields of 1.3 reach only receivers
+that declared 1.3 and the feature that names them. The Inbox's
+``message.send/1`` and ``inbox.query/1`` keep their names and limits.
+
 A device states its version with the query ``hello`` (:ref:`query`) or the
 field ``contract`` of its pairing entry. A device that has stated none is
 treated as version 1.0. The answer to ``hello`` names the Inbox's version in
 ``inbox.contract``; the version in effect between the two is the lower of
 the device's and the Inbox's (``contract.Agreed``). A device of 1.2 that
 pairs with an Inbox of 1.1 therefore uses 1.1, and the features of 1.2 it
-declared count only where both sides implement 1.2 (``contract.Honoured``;
+declared count only where both sides implement 1.2; likewise the features
+of 1.3 count only where both sides implement 1.3 (``contract.Honoured``;
 the cases are in ``contract/vectors/hello.json``).
 
 Capabilities
@@ -174,7 +185,14 @@ Kinds
     An instruction from an owner device to the agents of an Inbox. Optional
     object ``task``: ``trust`` (0–3), ``due`` (Unix seconds), ``ctx``
     (context references), and ``op: "cancel"`` with ``reply_to`` to cancel a
-    task.
+    task. Version 1.3 adds ``op: "new"`` with ``project`` and ``role``
+    (keys of at most 64 characters of ``[A-Za-z0-9._:-]``) to start a task
+    in a project (:ref:`start-task`), and ``op: "delegate"`` with ``title``,
+    ``brief`` (at most 12 KiB), ``project``, ``role``, ``notify``,
+    ``parent``, ``ref`` and ``parent_title``, sent by one of the owner's
+    Inboxes to another (:ref:`delegation`). Any other ``op`` is refused with
+    ``bad_task``; ``new`` needs ``text`` (``bad_text``) and ``delegate`` a
+    ``brief`` (``bad_task``).
 
     A ``text``, ``voice`` or ``quick`` message whose ``reply_to`` names a
     task, or a message about a task, is the owner's input for that task's
@@ -346,8 +364,29 @@ it did not declare:
 ``resume`` (1.2)
     May send a ``text`` that resumes an ended session (:ref:`resume`).
 
-Cards declare none of the features of 1.2. ANetHi and ANet One declare all
-three.
+``live`` (1.3)
+    Cursors and waiting reads of the queries ``transcript``, ``session``
+    and ``sessions`` (:ref:`cursor`, :ref:`waiting-reads`).
+
+``presence`` (1.3)
+    May call the query ``presence`` (:ref:`presence`).
+
+``subtasks`` (1.3)
+    Reads the subtask fields of the task object and of sessions
+    (:ref:`subtasks`), and may call ``sessions`` with ``roots``.
+
+``start`` (1.3)
+    May start a task in a project with ``task.op`` ``new`` and call the
+    query ``projects`` (:ref:`start-task`).
+
+``delegate`` (1.3)
+    Takes subtasks delegated with ``task.op`` ``delegate``
+    (:ref:`delegation`). Declared by an Inbox of 1.3 that joins another
+    Inbox's group as a desktop; not by devices.
+
+Cards declare none of the features of 1.2 and 1.3. ANetHi and ANet One
+declare the three features of 1.2; ANetHi 1.3 adds ``live``,
+``presence``, ``subtasks`` and ``start``.
 
 Results and notices sent to cards are reduced to plain text: code fences,
 headings, emphasis and backquotes are removed, list items are joined with
@@ -440,6 +479,14 @@ receivers of 1.2 with the feature ``session``:
        background task that finished); the ``title`` of such a turn is
        *Background task finished* or the notification's summary, and its
        prompt is not sent.
+
+Version 1.3 adds, for receivers of 1.3 with the feature ``subtasks``,
+``parent`` (the parent task's id), ``ref`` (the global reference of the
+task's session: ``<Inbox AID>/<session key>``, at most 96 bytes) and
+``parent_title`` (the parent's title, at most 120 bytes); see
+:ref:`subtasks`. The parameters of a task message (``project``, ``role``,
+``brief``, ``notify``) never appear in the task object of a ``status``,
+``result``, ``ask`` or ``text``.
 
 .. _forms:
 
@@ -569,8 +616,27 @@ Version 1.1 adds:
 Version 1.2 adds the queries ``sessions``, ``session``, ``transcript`` and
 ``entry`` (:ref:`sessions`).
 
-An unknown ``op``, or a query of 1.2 from a caller that did not declare its
-feature, is refused with ``bad_op``, an unknown message or task with
+Version 1.3 adds:
+
+``since`` as a cursor ``{"epoch": E, "rev": N}`` and ``wait_s`` (at most 15)
+    For ``transcript``, ``session`` and ``sessions``: the changes after the
+    cursor, waiting for one (:ref:`cursor`, :ref:`waiting-reads`). The
+    answers carry ``epoch`` and ``rev``; ``transcript`` also ``removed``
+    and ``reset``. A fifth waiting read of a device is refused with
+    ``wait_limit``.
+
+``roots`` (``sessions``)
+    Only sessions without a parent (:ref:`subtasks`).
+
+``{"op": "presence", "visible": B, "focus": ID, "at": T}``
+    What the owner sees on the device (:ref:`presence`).
+
+``{"op": "projects"}``
+    The projects and agent roles a device may start a task in
+    (:ref:`start-task`). Passed through an upstream's query proxy.
+
+An unknown ``op``, or a query of 1.2 or 1.3 from a caller that did not
+declare its feature, is refused with ``bad_op``, an unknown message or task with
 ``unknown_request``, and a caller outside the device group, or a registrar
 asking for anything but ``hello``, with ``not_owner``.
 
@@ -743,6 +809,15 @@ negotiation of versions. Requests an Inbox creates for its own agents are checke
 more strictly (``contract.CheckAsk``): a form must match its type, free
 text belongs to the forms that take it, and a multi-select or a question
 must offer what it names.
+
+A valid ``task`` message of 1.3 may still be refused in its
+acknowledgement (``task`` ``refused``) with one of these reasons:
+``unknown_project``, ``unknown_role``, ``not_owner`` (a card, a registrar,
+a collaborator), ``delegation_off`` (the receiving computer does not
+accept work from the sender's agents), ``too_many`` (eight subtasks from
+the same computer are open) and ``duplicate`` (the id names another task).
+``contract/vectors/shape.json`` shows what a receiver of each version
+receives of a subtask's messages.
 
 Pairing
 =======
