@@ -110,7 +110,11 @@ transcript (as a query without ``since`` would), the current ``epoch`` and
 * the cursor's revision is below the session's *floor*: removed entries are
   reported for seven days, after which their records are forgotten and the
   floor rises to the revision of the latest removal forgotten. A cursor
-  older than that cannot learn of the removal.
+  older than that cannot learn of the removal;
+* the owner switched masking (the routing policy's ``redact``) on or off
+  since the cursor: the change alters how every entry reads, so every
+  session receives a new epoch and every device fetches its copy again,
+  masked by the rules now in force.
 
 On ``reset`` a device replaces what it holds of the transcript with the
 page and continues from the new cursor; it may read older pages with
@@ -130,6 +134,11 @@ Sessions and the list
     list's cursor differs from it and then answers with the list as a whole
     (``state`` and ``limit`` apply; no time filter). A device compares each
     session's ``rev`` with the one it holds to see which sessions changed.
+    The list changes with every tool an agent runs (``last.tool``); a
+    waiting read of the list that sees a change therefore answers two
+    seconds after it, with the changes of that time, and at most once
+    every five seconds per device, never later than ``wait_s``. A cursor
+    that is already behind is answered at once.
 
 .. _waiting-reads:
 
@@ -144,10 +153,18 @@ inside a phone's network timeouts and inside the anet daemon's limit of 60
 seconds for a capability call. A waiting read through an upstream's query
 proxy (:doc:`members`) is subject to the same limit.
 
-A device holds at most one waiting read per session (the session list
-counts as one), and at most four at once. A second waiting read for the
-same session ends the first, which answers at once without changes; a
-fifth waiting read on another session is refused with ``wait_limit``.
+A device holds at most one waiting read per query and session: one
+``transcript`` and one ``session`` read of the same session hold separate
+slots, so that a device may wait on both, and the list (``sessions``) is
+one slot. A device holds at most four waiting reads at once over all
+slots. A second waiting read in the same slot ends the first, which
+answers at once without changes; a fifth waiting read is refused with
+``wait_limit``.
+
+A device's first read without ``since`` carries the cursor as it was
+before the page was read: what changes meanwhile is sent again with the
+next read rather than lost, so a device may receive an entry it already
+holds and replaces it.
 
 While a device waits on a transcript, the Inbox indexes the agent's file
 every second, and at once whenever a hook of the agent reports activity,
@@ -169,6 +186,12 @@ Presence
 
 A waiting read counts as presence: the device is visible and shows the
 session it waits on (its latest turn).
+
+Presence decides where a notice alerts, never whether the owner counts
+as away for a request: that remains the owner's report at this computer
+(``POST /v1/presence``) and the idle time of the agent's terminal
+(:doc:`requests`). A window of ANet One on screen is presence of the
+desktop, not of the owner.
 
 A device counts as *active* when it reported within the last 180 seconds
 and was visible. The Inbox keeps presence in memory only; it is forgotten

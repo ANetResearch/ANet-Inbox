@@ -53,12 +53,13 @@ type Core struct {
 	resumes  map[string]*pendingResume // session → a run started for a device, until its first turn
 
 	// Contract 1.3.
-	sessSig  map[string]chan struct{}        // session (listKey: any) → closed at its next change
-	waits    map[string]map[string]*waitSlot // device → session → its waiting read
-	presence map[string]presence             // device (this Inbox's AID: ANet One here) → its latest report
-	indexQ   chan string                     // sessions to index (indexSoon)
-	indexDue map[string]bool                 // sessions in indexQ
-	delegSig chan struct{}                   // closed at the next change of a delegation
+	sessSig      map[string]chan struct{}        // session (listKey: any) → closed at its next change
+	listAnswered map[string]time.Time            // device → its latest answer of a live read of the list
+	waits        map[string]map[string]*waitSlot // device → session → its waiting read
+	presence     map[string]presence             // device (this Inbox's AID: ANet One here) → its latest report
+	indexQ       chan string                     // sessions to index (indexSoon)
+	indexDue     map[string]bool                 // sessions in indexQ
+	delegSig     chan struct{}                   // closed at the next change of a delegation
 
 	// Resumer starts the headless runs that resume sessions (contract 1.2);
 	// nil: sessions are not resumed.
@@ -85,7 +86,7 @@ func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, s
 		kick: make(chan struct{}, 1), urgent: map[string][]int64{}, panelSig: make(chan struct{}),
 		budgets: routing.NewBudgets(), loc: time.Local, wk: wakes{dev: map[string]*wakeState{}},
 		steps: map[string]int64{}, indexing: map[string]*sync.Mutex{}, resumes: map[string]*pendingResume{},
-		sessSig: map[string]chan struct{}{}, waits: map[string]map[string]*waitSlot{}, presence: map[string]presence{},
+		sessSig: map[string]chan struct{}{}, listAnswered: map[string]time.Time{}, waits: map[string]map[string]*waitSlot{}, presence: map[string]presence{},
 		indexQ: make(chan string, 256), indexDue: map[string]bool{}, delegSig: make(chan struct{}),
 	}
 	c.Waker = c.queueWake
@@ -278,6 +279,7 @@ func (c *Core) RemoveDevice(aid string) error {
 	if err := c.st.RemoveDevice(aid); err != nil {
 		return err
 	}
+	c.forgetAcceptWork(aid)
 	c.dropUnwanted()
 	return nil
 }
@@ -1201,6 +1203,7 @@ func (c *Core) Run(ctx context.Context) {
 	release := time.NewTicker(time.Minute)
 	defer release.Stop()
 	go c.runIndexer(ctx)
+	go c.RedeclareUpstreams(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -1217,6 +1220,7 @@ func (c *Core) Run(ctx context.Context) {
 			c.pollSent(ctx)
 		case <-prune.C:
 			c.Prune()
+			go c.RedeclareUpstreams(ctx)
 			prune.Reset(time.Hour)
 		case <-release.C:
 			c.releasePeers()

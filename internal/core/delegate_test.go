@@ -142,7 +142,8 @@ func TestCollaboratorsDoNotStartWork(t *testing.T) {
 func delegateMsg(id, brief string) contract.Message {
 	yes := true
 	return contract.Message{ID: id, Kind: contract.KindTask, At: now(), Text: "Check the figures", Thread: oneThread,
-		Task: &contract.Task{Op: contract.OpDelegate, Title: "Check the figures", Brief: brief, Notify: &yes, ParentTitle: "Quarterly report"}}
+		Task: &contract.Task{Op: contract.OpDelegate, Title: "Check the figures", Brief: brief, Notify: &yes, ParentTitle: "Quarterly report",
+			Parent: "t-report", Ref: upAID + "/" + contract.SessionPrefix + "abcdefgh234567ab"}}
 }
 
 func TestDelegationReceiver(t *testing.T) {
@@ -296,14 +297,14 @@ func TestDelegationSender(t *testing.T) {
 		t.Fatal("another computer reported on the delegation")
 	}
 	// A refusal ends a delegation with the reason.
-	d3, _ := c.Delegate(DelegateRequest{ID: "d-3", Computer: upAID, Brief: "x"})
+	d3, _ := c.Delegate(DelegateRequest{ID: "d-3", Computer: upAID, Brief: "x", Parent: parent.ID})
 	ack, _ = json.Marshal(contract.Ack{ID: "d-3", State: "delivered", Task: "refused", Reason: contract.ReasonDelegationOff})
 	c.settleDelegation(store.Delivery{Device: upAID, MsgID: "d-3", Kind: contract.KindTask}, ack, "")
 	if d, _ := c.Delegation(d3.ID); d.State != "refused" || d.Reason != contract.ReasonDelegationOff {
 		t.Fatalf("refused %+v", d)
 	}
 	// Unreachable for 24 hours: unstarted.
-	d4, _ := c.Delegate(DelegateRequest{ID: "d-4", Computer: upAID, Brief: "x"})
+	d4, _ := c.Delegate(DelegateRequest{ID: "d-4", Computer: upAID, Brief: "x", Parent: parent.ID})
 	c.settleDelegation(store.Delivery{Device: upAID, MsgID: "d-4", Kind: contract.KindTask}, nil, "the node is offline")
 	if d, _ := c.Delegation(d4.ID); d.State != "sent" {
 		t.Fatalf("a transient failure ended it %+v", d)
@@ -322,7 +323,7 @@ func TestDelegationSender(t *testing.T) {
 		}
 	}
 	// Cancelling an accepted delegation asks the other computer.
-	d5, _ := c.Delegate(DelegateRequest{ID: "d-5", Computer: upAID, Brief: "x"})
+	d5, _ := c.Delegate(DelegateRequest{ID: "d-5", Computer: upAID, Brief: "x", Parent: parent.ID})
 	ack, _ = json.Marshal(contract.Ack{ID: "d-5", State: "delivered", Task: "accepted", TaskID: "d-5"})
 	c.settleDelegation(store.Delivery{Device: upAID, MsgID: "d-5", Kind: contract.KindTask}, ack, "")
 	if _, err := c.CancelDelegation(d5.ID); err != nil {

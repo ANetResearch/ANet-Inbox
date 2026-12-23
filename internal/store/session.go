@@ -56,18 +56,19 @@ type Session struct {
 	Delegated bool   `json:"-"`
 	PubEpoch  string `json:"-"`
 	State     string `json:"-"`
+	Outcome   string `json:"-"` // of an idle or ended published session: done, failed or cancelled ("": unknown)
 }
 
 const sessionCols = `id, source, source_ref, agent_ref, app, thread, agent, cwd, title, summary, transcript,
 	started, updated, seen, ended, turns, last_task, activity, activity_at, headless, tx_off, tx_seq, tx_turn, tx_file,
-	epoch, rev, rev_floor, parent, label, delegated, pub_epoch, state`
+	epoch, rev, rev_floor, parent, label, delegated, pub_epoch, state, outcome`
 
 func scanSession(r scanner) (Session, error) {
 	var x Session
 	var headless, delegated int
 	err := r.Scan(&x.ID, &x.Source, &x.SourceRef, &x.AgentRef, &x.App, &x.Thread, &x.Agent, &x.Cwd, &x.Title, &x.Summary, &x.Transcript,
 		&x.Started, &x.Updated, &x.Seen, &x.Ended, &x.Turns, &x.LastTask, &x.Activity, &x.ActivityAt, &headless, &x.TxOff, &x.TxSeq, &x.TxTurn, &x.TxFile,
-		&x.Epoch, &x.Rev, &x.RevFloor, &x.Parent, &x.Label, &delegated, &x.PubEpoch, &x.State)
+		&x.Epoch, &x.Rev, &x.RevFloor, &x.Parent, &x.Label, &delegated, &x.PubEpoch, &x.State, &x.Outcome)
 	x.Headless, x.Delegated = headless != 0, delegated != 0
 	return x, err
 }

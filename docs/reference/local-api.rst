@@ -10,6 +10,10 @@ status 422 and ``{"error": "<code>", "message": "<text>"}``.
 Parameters named ``wait`` are seconds to wait for a change before the
 answer.
 
+A request body is at most 1 MiB; ``POST /v1/one/sessions/{key}/entries``
+takes at most 16 MiB. A larger body is refused with status 413 and
+``{"error": "too_large"}``.
+
 .. list-table::
    :header-rows: 1
    :widths: 36 64
@@ -295,7 +299,8 @@ the agent endpoints above (``/v1/agent/tasks/{id}/status``, ``say``,
      - Adds, changes and removes entries of the session's copy (body
        below). Answers the session reply with ``stored``. Refusals
        ``unknown_session``, ``bad_epoch``, ``bad_entry``, ``too_many``
-       (more than 200 entries and removals in one call).
+       (more than 200 entries and removals in one call); a body over
+       16 MiB is refused with status 413 and ``too_large``.
    * - ``POST /v1/one/sessions/{key}/delete``, ``DELETE /v1/one/sessions/{key}``
      - Deletes the session with its copy; its turns remain as tasks
        without a session. Answers ``{"ok": true}``; ``unknown_session``.
@@ -303,9 +308,13 @@ the agent endpoints above (``/v1/agent/tasks/{id}/status``, ``say``,
      - The desktop's presence: ``{"visible": B, "focus": ID}`` (``focus``:
        a task id or session key, or empty). Answers ``{"ok": true, "time":
        T}``; ``bad_focus``. Report when the window is shown, hidden or
-       shows another task, and at least every 60 seconds while visible. A
-       visible report also counts as the owner's presence at this computer
-       for 180 seconds (as ``POST /v1/presence``).
+       shows another task, and at least every 60 seconds while visible.
+       The desktop's presence decides where notices alert
+       (:ref:`presence-routing`); it does not make the owner count as
+       present for requests, since a window may stay on screen after the
+       owner has left. Report the owner's own presence with
+       ``POST /v1/presence`` when it is known (for example from input at
+       the computer).
 
 Work
 ----
@@ -371,6 +380,11 @@ its session key from them (the key is stable). The body of
      - The project's name, shown instead of a directory.
    * - ``state``
      - ``working``, ``waiting``, ``idle`` or ``ended``.
+   * - ``outcome``
+     - With ``idle`` or ``ended`` only: ``done``, ``failed`` or
+       ``cancelled``, the outcome of the session's work. A parent's
+       ``children`` counts a child by it; without it, by the outcome of the
+       child's linked task, else as done. Refusal ``bad_state``.
    * - ``agent``
      - The agent's name (default: the Inbox's agent name).
    * - ``parent``
@@ -417,7 +431,8 @@ Entries
 ``epoch`` is ANet One's numbering of the session's entries (a token of at
 most 32 characters); a new epoch requires ``full``. ``full`` replaces the
 copy with the entries sent (send them in calls of at most 200; the first
-with ``full``, the following without). Each entry is an entry of contract
+with ``full``, the following without; a call's body is at most 16 MiB,
+so clip each detail to 16 KiB before sending). Each entry is an entry of contract
 1.2 (:ref:`sessions`): ``seq`` (positive, stable within the epoch),
 ``at``, ``turn``, ``role`` (``user``, ``agent``, ``tool``, ``event``),
 ``text`` and ``cut``, ``tool`` (``id``, ``name``, ``label``, ``state``:
@@ -428,11 +443,18 @@ revision of the entry: an entry whose ``rev`` is not newer than the one
 stored, or whose content is unchanged, is ignored, so that publishing again
 is harmless. ``removed`` lists the ``seq`` of entries removed.
 
-The Inbox masks every text, keeps at most 4,000 characters of a text and
-16 KiB of each detail (marking them cut), keeps ``output`` only while
-``tool_output`` is true, and gives every change the session's next
-revision. While ``transcripts`` is false it stores nothing and deletes
-what it holds.
+The Inbox masks every text by the rules it applies to Claude Code
+transcripts: secrets in every text and detail, and, for a tool whose
+``input`` writes to a file that holds credentials (``file_path``,
+``notebook_path`` or ``path`` naming, for example, ``.env`` or a key
+file), what it writes, with the ``diff`` dropped and the ``output``
+replaced by the mask. It masks again when a device reads the copy, so that
+switching masking on also covers what was stored before (and every
+device's cursor is reset, :ref:`cursor`). It keeps at most 4,000
+characters of a text and 16 KiB of each detail (marking them cut), keeps
+``output`` only while ``tool_output`` is true, and gives every change the
+session's next revision. While ``transcripts`` is false it stores nothing
+and deletes what it holds.
 
 .. _local-computers:
 
@@ -462,7 +484,8 @@ Computers and delegations (1.3)
        sends nothing. Refusals ``unknown_computer``, ``not_supported`` (the
        computer's Inbox is older than 0.4), ``bad_brief`` (empty),
        ``too_large`` (brief over 12 KiB, or the message over 16 KiB),
-       ``bad_id``, ``bad_session``, ``unknown_task``, ``one_hop`` (the
+       ``bad_id``, ``bad_session`` (neither ``parent`` nor ``session``, or
+       a session not published here), ``unknown_task``, ``one_hop`` (the
        delegating task or session was itself delegated here).
    * - ``GET /v1/delegations?since=REV&limit=N&wait=S``
      - The delegations changed after the revision ``since``, in order of
@@ -492,12 +515,15 @@ Inbox chooses one); ``computer`` is a name or AID from
 ``GET /v1/computers``; ``title`` defaults to the brief's first line;
 ``project`` and ``role`` are keys of the other computer's projects;
 ``notify`` defaults to true; ``parent`` is the delegating task of this
-Inbox and ``session`` the delegating ANet One session (either names the
-parent; both are optional).
+Inbox and ``session`` the delegating ANet One session, published before
+with ``POST /v1/one/sessions``. At least one of them is required: the rule
+of one hop is checked on them (a task or session that runs work delegated
+from another computer does not delegate again).
 
 A delegation has ``id``, ``target`` (the other Inbox's AID), ``title``,
 ``brief_hash`` (the first 16 bytes of the brief's SHA-256, hexadecimal;
-the brief itself is not kept), ``project``, ``role``, ``notify``,
+the message with the brief is kept only while the delegation is ``sent``,
+to send it again, and deleted when it leaves that state), ``project``, ``role``, ``notify``,
 ``parent_task``, ``parent_session`` (session key), ``state`` (``sent``,
 ``accepted``, ``refused``, ``done``, ``failed``, ``cancelled``,
 ``unstarted``), ``reason`` (for ``refused`` and ``unstarted``: the other

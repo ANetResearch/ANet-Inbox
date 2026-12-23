@@ -26,9 +26,11 @@ func (c *Core) Policy() routing.Policy {
 // The copies of ANet One sessions are deleted when the change leaves no
 // device that may read transcripts.
 func (c *Core) PatchPolicy(patch []byte) (routing.Policy, error) {
+	var was bool
 	p, err := func() (routing.Policy, error) {
 		c.polMu.Lock()
 		defer c.polMu.Unlock()
+		was = c.pol.Redact
 		p, err := routing.Patch(c.pol, patch)
 		if err != nil {
 			return c.pol, fail("bad_policy", "%v", err)
@@ -36,23 +38,46 @@ func (c *Core) PatchPolicy(patch []byte) (routing.Policy, error) {
 		return p, c.storePolicy(p, patch)
 	}()
 	if err == nil {
-		c.dropUnwanted()
+		c.policyChanged(was, p)
 	}
 	return p, err
 }
 
 // ResetPolicy restores the default routing policy.
 func (c *Core) ResetPolicy() (routing.Policy, error) {
+	var was bool
 	p, err := func() (routing.Policy, error) {
 		c.polMu.Lock()
 		defer c.polMu.Unlock()
+		was = c.pol.Redact
 		p := routing.Default()
 		return p, c.storePolicy(p, []byte(`{"reset":true}`))
 	}()
 	if err == nil {
-		c.dropUnwanted()
+		c.policyChanged(was, p)
 	}
 	return p, err
+}
+
+// policyChanged applies a change of the policy to what is stored: the
+// copies of ANet One sessions are deleted when no device may read
+// transcripts any longer, and a change of the switch redact, which alters
+// how entries read, resets every session's cursor, so that the devices
+// that keep a copy of a transcript (contract 1.3, live) fetch it again.
+func (c *Core) policyChanged(redactWas bool, p routing.Policy) {
+	c.dropUnwanted()
+	if p.Redact == redactWas {
+		return
+	}
+	n, err := c.st.ResetCursors()
+	if err != nil {
+		c.logf("reset the cursors of the sessions: %v", err)
+		return
+	}
+	if n > 0 {
+		c.logf("redaction switched %s: the cursors of %d sessions were reset", map[bool]string{true: "on", false: "off"}[p.Redact], n)
+	}
+	c.wakeAllSessions()
 }
 
 func (c *Core) storePolicy(p routing.Policy, change []byte) error {

@@ -54,6 +54,7 @@ func (c *Core) notePresence(aid string, visible bool, focus string, fromWait boo
 func (c *Core) forgetPresence(aid string) {
 	c.mu.Lock()
 	delete(c.presence, aid)
+	delete(c.listAnswered, aid)
 	c.mu.Unlock()
 }
 
@@ -71,15 +72,16 @@ func (c *Core) Presence(d store.Device, q contract.Query) (contract.PresenceRepl
 }
 
 // ReportDesktopPresence records the presence of ANet One on this computer:
-// whether a window is on screen and the task or session it shows.
+// whether a window is on screen and the task or session it shows. It
+// decides where notices alert (presenceRoute), and never whether the owner
+// counts as away for requests: a window can stay on screen after the owner
+// has left, so the away logic keeps to POST /v1/presence and the terminal's
+// idle time.
 func (c *Core) ReportDesktopPresence(visible bool, focus string) error {
 	if focus != "" && !contract.ValidToken(focus, contract.MaxIDLen) {
 		return fail("bad_focus", "focus is a task or session id")
 	}
 	c.notePresence(c.self, visible, focus, false)
-	if visible {
-		c.ReportPresence(true, contract.PresenceActiveS)
-	}
 	return nil
 }
 

@@ -21,13 +21,16 @@ project and delegation between the owner's computers.
   epoch, or a revision outside the session's range, is answered with
   ``reset`` and the newest page.
 * Waiting reads: ``wait_s`` (at most 15 seconds) holds the query until
-  something changes; one per device and session, four per device
-  (``wait_limit``). The Inbox indexes a transcript as soon as the agent's
-  hooks report activity.
+  something changes; one per device, query and session, four per device
+  (``wait_limit``). A waiting read of the list answers two seconds after a
+  change and at most once every five seconds per device. The Inbox indexes
+  a transcript as soon as the agent's hooks report activity. Switching
+  masking on or off resets every session's cursor.
 * Presence: the query ``presence`` and waiting reads tell the Inbox what
   the owner sees. A notice, text or result about a task the owner is
   looking at alerts no device; otherwise only the most recently active
-  device alerts (:ref:`presence-routing`). Requests keep their rules.
+  device alerts (:ref:`presence-routing`). Requests keep their rules: a
+  window of ANet One on screen is not the owner's presence.
 * Subtasks: the task object carries ``parent``, ``ref`` (the global
   session reference) and ``parent_title``; sessions carry ``parent``,
   ``ref`` and ``children``; ``sessions`` takes ``roots``.
@@ -37,13 +40,18 @@ project and delegation between the owner's computers.
   projects and roles are refused.
 * Delegation (:ref:`delegation`): ``task.op`` ``delegate`` between the
   owner's computers, accepted only where the owner turned on *accept work
-  from agents on* the sending computer (``anet-inbox computers``); one hop;
-  the result returns with ``reply_to``; a delegation not accepted within 24
-  hours ends as ``unstarted``.
+  from agents on* the sending computer (``anet-inbox computers``; turned
+  off when the computer is removed); one hop, checked on the delegating
+  task or session, which a delegation must name; the result returns with
+  ``reply_to``; a delegation not accepted within 24 hours ends as
+  ``unstarted``; the brief is deleted once the delegation is accepted or
+  ends. An Inbox declares itself again to its upstreams after an upgrade.
 * The local interface for ANet One (:ref:`local-one`, :ref:`local-computers`):
   registration, projects, work, compact copies of sessions kept only while
-  a device may read transcripts, desktop presence, computers and
-  delegations. ``POST /v1/query`` passes the request's context, so a
+  a device may read transcripts and masked as Claude Code transcripts are
+  (credential files included), desktop presence, computers and
+  delegations. Request bodies are limited to 1 MiB (16 MiB for entries);
+  larger ones are refused with status 413. ``POST /v1/query`` passes the request's context, so a
   waiting read ends with its caller.
 * The store gains migration 5 (session cursors, tombstones, task parents
   and routes, delegations).

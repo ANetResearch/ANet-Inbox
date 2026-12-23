@@ -121,6 +121,22 @@ func (c *Core) SetAcceptWork(name string, on bool) (Computer, error) {
 	return x, nil
 }
 
+// forgetAcceptWork turns the switch for a computer off when it is no
+// longer one of the owner's computers known here (its device or its
+// upstream was removed), so that a computer paired again starts with the
+// default, off.
+func (c *Core) forgetAcceptWork(aid string) {
+	if !c.acceptsWork(aid) {
+		return
+	}
+	if _, ok := c.computer(aid); ok {
+		return
+	}
+	c.st.Delete(acceptPrefix + aid)
+	c.st.Audit(aid, "accept_work", map[string]any{"on": false, "removed": true})
+	c.logf("work from agents on %s: not accepted (the computer was removed)", short(aid))
+}
+
 // ------------------------------------------------------------- sending
 
 // DelegateRequest is an agent's subtask for another computer (from ANet
@@ -144,7 +160,7 @@ func (c *Core) Delegate(r DelegateRequest) (store.Delegation, error) {
 		return store.Delegation{}, fail("unknown_computer", "%s is not one of the owner's computers known here", r.Computer)
 	}
 	if !x.Takes {
-		return store.Delegation{}, fail("not_supported", "the Inbox on %s does not take subtasks (it needs ANet Inbox 0.4 or later)", x.Name)
+		return store.Delegation{}, fail("not_supported", "the Inbox on %s has not declared that it takes subtasks: it needs ANet Inbox 0.4 or later, which declares it when it starts", x.Name)
 	}
 	brief := strings.TrimSpace(c.mask(r.Brief))
 	if brief == "" {
@@ -161,12 +177,20 @@ func (c *Core) Delegate(r DelegateRequest) (store.Delegation, error) {
 			return d, nil
 		}
 	}
+	// The rule of one hop is checked on the delegating task or session,
+	// so a delegation names one of them, and a session must be known here.
+	if r.Parent == "" && r.Session == nil {
+		return store.Delegation{}, fail("bad_session", "a delegation names the delegating task (parent) or session")
+	}
 	parentSession := ""
 	if r.Session != nil {
 		if !r.Session.valid() {
 			return store.Delegation{}, fail("bad_session", "session names a session of ANet One")
 		}
 		parentSession = c.oneKeyOf(*r.Session)
+		if _, ok, _ := c.st.Session(parentSession); !ok {
+			return store.Delegation{}, fail("bad_session", "the session %s/%s is not known here; publish it with POST /v1/one/sessions first", r.Session.Workspace, r.Session.Session)
+		}
 	}
 	var parent store.Task
 	if r.Parent != "" {
@@ -466,6 +490,11 @@ func (c *Core) acceptDelegate(from, name string, m contract.Message) contract.Ac
 		return refuse(contract.ReasonTooMany)
 	}
 	tk := m.Task
+	if tk.Parent == "" && tk.Ref == "" {
+		// The sender checks one hop on the delegating task or session; a
+		// delegation that names neither cannot have been checked.
+		return refuse(contract.ReasonOneHop)
+	}
 	if reason := c.checkWork(tk.Project, tk.Role); reason != "" {
 		return refuse(reason)
 	}

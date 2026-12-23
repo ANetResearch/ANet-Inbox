@@ -87,7 +87,7 @@ func oneRoutes(mux *http.ServeMux, c *core.Core) {
 
 	mux.HandleFunc("POST /v1/one/sessions/{key}/entries", func(w http.ResponseWriter, r *http.Request) {
 		var p core.OneEntries
-		if !decode(w, r, &p) {
+		if !decodeN(w, r, &p, MaxEntriesBody) {
 			return
 		}
 		out, err := c.PublishEntries(r.PathValue("key"), p)

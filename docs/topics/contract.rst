@@ -622,8 +622,8 @@ Version 1.3 adds:
     For ``transcript``, ``session`` and ``sessions``: the changes after the
     cursor, waiting for one (:ref:`cursor`, :ref:`waiting-reads`). The
     answers carry ``epoch`` and ``rev``; ``transcript`` also ``removed``
-    and ``reset``. A fifth waiting read of a device is refused with
-    ``wait_limit``.
+    and ``reset``. A device holds one waiting read per query and session
+    and four in all; a fifth is refused with ``wait_limit``.
 
 ``roots`` (``sessions``)
     Only sessions without a parent (:ref:`subtasks`).
@@ -815,7 +815,9 @@ acknowledgement (``task`` ``refused``) with one of these reasons:
 ``unknown_project``, ``unknown_role``, ``not_owner`` (a card, a registrar,
 a collaborator), ``delegation_off`` (the receiving computer does not
 accept work from the sender's agents), ``too_many`` (eight subtasks from
-the same computer are open) and ``duplicate`` (the id names another task).
+the same computer are open), ``one_hop`` (a delegation that names neither
+the delegating task nor its session) and ``duplicate`` (the id names
+another task).
 ``contract/vectors/shape.json`` shows what a receiver of each version
 receives of a subtask's messages.
 

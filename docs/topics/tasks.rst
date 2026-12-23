@@ -233,7 +233,10 @@ otherwise the acknowledgement has ``task`` ``refused`` with the reason:
 * fewer than eight subtasks from that computer are open: else
   ``too_many``;
 * the project and role are listed: else ``unknown_project`` or
-  ``unknown_role``.
+  ``unknown_role``;
+* the delegation names the delegating task (``parent``) or session
+  (``ref``), on which the sender checked the rule of one hop below: else
+  ``one_hop``.
 
 An accepted subtask is a task of the receiving Inbox with the sending
 computer's name as its origin. It counts as work without the owner present:
@@ -241,7 +244,23 @@ its requests follow the receiving Inbox's rules for an absent owner and
 reach the owner's devices with both titles. The receiving Inbox routes it
 to ANet One when ANet One is registered there, else to its agents. A
 subtask received this way does not delegate again: a second hop is refused
-with ``one_hop`` on the computer that would send it.
+with ``one_hop`` on the computer that would send it. The delegating
+application therefore names the delegating task or session; a delegation
+that names neither, or a session the Inbox does not know, is refused with
+``bad_session`` before it is sent.
+
+The delegating Inbox keeps the message, with the brief, only while the
+delegation waits to be accepted, so that it can send it again; once the
+other computer accepts or refuses it, or the delegation is cancelled or
+ends as unstarted, the message is deleted and only the brief's hash
+remains. The switch *accept work from agents on* a computer is turned off
+when that computer is removed (its device, or the upstream), so that a
+computer paired again starts with the default.
+
+An Inbox declares its contract and features to each upstream it is a
+member of when it joins, and again when it starts or once an hour after
+an upgrade changed them, so that the upstream learns that it takes
+subtasks without a manual ``anet-inbox upstreams hello``.
 
 The receiving Inbox sends the subtask's progress (``status``, at most one
 every ten seconds) and its outcome (``result``) to the delegating Inbox,

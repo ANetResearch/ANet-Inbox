@@ -553,6 +553,7 @@ func (c *Core) renderEntries(s store.Session, es []store.IndexEntry) ([]contract
 			var ce contract.Entry
 			if json.Unmarshal([]byte(e.Body), &ce) == nil {
 				ce.Seq = e.Seq
+				c.maskEntry(&ce)
 				out = append(out, ce)
 			}
 		}
@@ -580,7 +581,7 @@ func (c *Core) Entry(d store.Device, id string, seq int64) (contract.EntryDetail
 		return contract.EntryDetail{}, fail(contract.ReasonUnknown, "no entry %d", seq)
 	}
 	if published(s) {
-		return publishedDetail(es[0], acc.ToolOutput)
+		return c.publishedDetail(es[0], acc.ToolOutput)
 	}
 	f, err := os.Open(s.Transcript)
 	if err != nil {

@@ -35,8 +35,18 @@ func TestDelegation(t *testing.T) {
 		t.Fatalf("L at R %+v", member)
 	}
 
+	// The delegating tasks on L and on R.
+	lp, _, err := L.StartTask(core.TaskRequest{Title: "Quarterly report", App: contract.AppANetOne})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rp, _, err := R.StartTask(core.TaskRequest{Title: "Annual report", App: contract.AppANetOne})
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	// The switch on R is off: R refuses, and L records the refusal.
-	d, err := L.Delegate(core.DelegateRequest{ID: "d-1", Computer: "Server", Title: "Check the figures", Brief: "Compare the figures with last quarter."})
+	d, err := L.Delegate(core.DelegateRequest{ID: "d-1", Computer: "Server", Title: "Check the figures", Brief: "Compare the figures with last quarter.", Parent: lp.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +62,7 @@ func TestDelegation(t *testing.T) {
 	if _, err := R.SetAcceptWork("Mac", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := L.Delegate(core.DelegateRequest{ID: "d-2", Computer: remoteAID, Title: "Check the figures", Brief: "Compare the figures with last quarter."}); err != nil {
+	if _, err := L.Delegate(core.DelegateRequest{ID: "d-2", Computer: remoteAID, Title: "Check the figures", Brief: "Compare the figures with last quarter.", Parent: lp.ID}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "R accepts", func() bool {
@@ -88,7 +98,7 @@ func TestDelegation(t *testing.T) {
 	if _, err := L.SetAcceptWork(remoteAID, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := R.Delegate(core.DelegateRequest{ID: "d-3", Computer: "Mac", Brief: "Draft the summary."}); err != nil {
+	if _, err := R.Delegate(core.DelegateRequest{ID: "d-3", Computer: "Mac", Brief: "Draft the summary.", Parent: rp.ID}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "L accepts", func() bool {
@@ -104,7 +114,7 @@ func TestDelegation(t *testing.T) {
 	})
 
 	// Cancelling an accepted delegation cancels the task on the other side.
-	if _, err := L.Delegate(core.DelegateRequest{ID: "d-4", Computer: remoteAID, Brief: "Prepare the charts."}); err != nil {
+	if _, err := L.Delegate(core.DelegateRequest{ID: "d-4", Computer: remoteAID, Brief: "Prepare the charts.", Parent: lp.ID}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "R accepts d-4", func() bool { d, _ := L.Delegation("d-4"); return d.State == "accepted" })

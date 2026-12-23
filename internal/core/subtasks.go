@@ -38,9 +38,14 @@ func (c *Core) children(s store.Session) *contract.Children {
 		case contract.SessionWorking:
 			out.Working++
 		default:
-			if ok && (last.State == "failed" || last.State == "cancelled") {
+			switch {
+			case k.Outcome == "failed" || k.Outcome == "cancelled":
 				out.Failed++
-			} else {
+			case k.Outcome == "done":
+				out.Done++
+			case ok && (last.State == "failed" || last.State == "cancelled"):
+				out.Failed++
+			default:
 				out.Done++
 			}
 		}

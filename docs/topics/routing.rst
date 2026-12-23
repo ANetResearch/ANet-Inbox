@@ -335,7 +335,8 @@ after the switches above have decided which devices receive it and how:
    including the wake of phones that fetch (:ref:`phone-wake`).
 
 Requests are not affected: the rules for requests, and for an owner away
-from the terminal (:doc:`requests`), stay as they are. Progress is not
+from the terminal (:doc:`requests`), stay as they are; in particular, a
+window of ANet One on screen does not make the owner count as present. Progress is not
 affected either. Presence lowers alerts only; it never raises a priority
 and never adds a device.
 

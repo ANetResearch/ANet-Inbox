@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
+	"github.com/ANetResearch/ANet-Inbox/internal/core"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
@@ -78,6 +79,33 @@ func TestOneRoutes(t *testing.T) {
 	if code, out := do(t, srv, "POST", "/v1/one/sessions/"+key+"/entries", `{"epoch":"e1","entries":[{"seq":0,"role":"agent"}]}`); code != 422 {
 		t.Fatalf("bad entry %d %v", code, out)
 	}
+	// Body sizes: a batch of 200 entries with large details (about 2 MB)
+	// is taken, clipped to 16 KiB per detail; a body over the limit of its
+	// endpoint is refused with too_large.
+	var batch strings.Builder
+	batch.WriteString(`{"epoch":"e1","entries":[`)
+	for i := 1; i <= 200; i++ {
+		if i > 1 {
+			batch.WriteString(",")
+		}
+		fmt.Fprintf(&batch, `{"seq":%d,"role":"tool","turn":1,"tool":{"id":"c%d","name":"Bash","label":"make","state":"done"},"input":"%s"}`, i+10, i, strings.Repeat("i", 10<<10))
+	}
+	batch.WriteString(`]}`)
+	if batch.Len() <= MaxBody {
+		t.Fatalf("the batch is only %d bytes", batch.Len())
+	}
+	if code, out := do(t, srv, "POST", "/v1/one/sessions/"+key+"/entries", batch.String()); code != 200 || out["stored"] != float64(200) {
+		t.Fatalf("a large batch %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/one/sessions/"+key+"/entries", `{"epoch":"e1","entries":[{"seq":999,"role":"agent","turn":1,"text":"`+strings.Repeat("x", MaxEntriesBody)+`"}]}`); code != 413 || out["error"] != "too_large" {
+		t.Fatalf("over the entries limit %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/one/projects", `{"projects":[],"pad":"`+strings.Repeat("x", MaxBody)+`"}`); code != 413 || out["error"] != "too_large" {
+		t.Fatalf("over the limit %d %v", code, out)
+	}
+	if code, out := do(t, srv, "POST", "/v1/one/sessions/"+key+"/entries", `{"epoch":"e1","full":true,"entries":[{"seq":1,"role":"agent","turn":1,"text":"Hello"},{"seq":2,"role":"tool","turn":1,"tool":{"id":"c1","name":"Bash","label":"make","state":"running"},"input":"make"}]}`); code != 200 {
+		t.Fatalf("restore %d %v", code, out)
+	}
 	// The phone reads the copy through the contract.
 	tr, err := c.Query(phoneAID, contract.Query{Op: "transcript", Session: key})
 	if err != nil || len(tr.(contract.TranscriptReply).Entries) != 2 {
@@ -122,7 +150,11 @@ func TestComputerRoutes(t *testing.T) {
 	if code, out := do(t, srv, "POST", "/v1/computers/accept", `{"computer":"Nowhere","accept":true}`); code != 422 || out["error"] != "unknown_computer" {
 		t.Fatalf("unknown %d %v", code, out)
 	}
-	code, out = do(t, srv, "POST", "/v1/delegations", `{"id":"d-1","computer":"Server","title":"Check the figures","brief":"Compare the figures."}`)
+	if code, out := do(t, srv, "POST", "/v1/delegations", `{"id":"d-0","computer":"Server","brief":"Compare the figures."}`); code != 422 || out["error"] != "bad_session" {
+		t.Fatalf("no parent %d %v", code, out)
+	}
+	parent, _, _ := c.StartTask(core.TaskRequest{Title: "Quarterly report", App: contract.AppANetOne})
+	code, out = do(t, srv, "POST", "/v1/delegations", `{"id":"d-1","computer":"Server","title":"Check the figures","brief":"Compare the figures.","parent":"`+parent.ID+`"}`)
 	if code != 200 || out["id"] != "d-1" || out["state"] != "sent" || out["target"] != upAID {
 		t.Fatalf("delegate %d %v", code, out)
 	}

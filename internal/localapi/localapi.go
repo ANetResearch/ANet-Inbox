@@ -748,8 +748,27 @@ func waitParam(r *http.Request) time.Duration {
 	return time.Duration(min(max(s, 0), 3600)) * time.Second
 }
 
+// MaxBody is the largest request body of an endpoint, and MaxEntriesBody
+// that of POST /v1/one/sessions/{key}/entries. A larger body is refused
+// with status 413 and too_large.
+const (
+	MaxBody        = 1 << 20
+	MaxEntriesBody = 16 << 20
+)
+
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	return decodeN(w, r, v, MaxBody)
+}
+
+// decodeN reads a JSON body of at most limit bytes into v.
+func decodeN(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err == nil && int64(len(body)) > limit {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		json.NewEncoder(w).Encode(map[string]string{"error": "too_large", "message": "the body is larger than " + strconv.FormatInt(limit>>20, 10) + " MiB"})
+		return false
+	}
 	if err == nil && len(body) > 0 {
 		err = json.Unmarshal(body, v)
 	}

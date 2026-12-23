@@ -175,8 +175,10 @@ See :doc:`../topics/members`.
     Leaves an upstream and deletes its mirror.
 
 ``anet-inbox upstreams hello AID``
-    Declares this Inbox to an upstream as a desktop of its contract (1.2),
-    with the features of 1.2 that the owner's application asked for before.
+    Declares this Inbox to an upstream as a desktop of its contract, with
+    the features that the owner's application asked for before. The Inbox
+    also does this by itself when it starts, and hourly, while its last
+    declaration differs from what this version declares.
 
 ``anet-inbox upstreams tasks [AID] [--state open|ended|all] [--refresh]``
     Mirrored tasks; ``--refresh`` reads the upstream's list first.
@@ -192,7 +194,8 @@ See :doc:`../topics/members`.
 ``anet-inbox computers accept NAME|AID on|off``
     Turns the switch *accept work from agents on* that computer on or off
     (off by default). While it is on, the agents on that computer may
-    delegate subtasks to this one (:ref:`delegation`).
+    delegate subtasks to this one (:ref:`delegation`). Removing the
+    computer turns it off.
 
 Agents
 ======

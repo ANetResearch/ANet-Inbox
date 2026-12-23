@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ANetResearch/ANet-Inbox/contract"
+	"github.com/ANetResearch/ANet-Inbox/internal/redact"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
@@ -343,6 +344,10 @@ type OneSession struct {
 	Agent  string  `json:"agent,omitempty"`
 	Parent *OneRef `json:"parent,omitempty"` // the session this one is a subtask of
 	Task   string  `json:"task,omitempty"`   // the Inbox task of its latest turn (from /v1/agent/tasks or NextWork)
+	// Outcome of an idle or ended session: done, failed or cancelled. A
+	// parent's children count it; without it, the outcome of the linked
+	// task counts, else done.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 // OneSessionReply is the Inbox's answer to a publication: the session's
@@ -382,11 +387,20 @@ func (c *Core) PublishSession(p OneSession) (OneSessionReply, error) {
 	default:
 		return OneSessionReply{}, fail("bad_state", "state is working, waiting, idle or ended")
 	}
+	switch p.Outcome {
+	case "":
+	case "done", "failed", "cancelled":
+		if p.State != contract.SessionIdle && p.State != contract.SessionEnded {
+			return OneSessionReply{}, fail("bad_state", "an outcome is given with the state idle or ended")
+		}
+	default:
+		return OneSessionReply{}, fail("bad_state", "outcome is done, failed or cancelled")
+	}
 	key := c.oneKeyOf(p.OneRef)
 	x := store.Session{ID: key, Source: oneSource, SourceRef: hashRef(oneSource, p.Workspace+":"+p.Session), App: contract.AppANetOne,
 		Thread: oneThread, Agent: contract.Clip(c.agent(p.Agent), contract.MaxNameBytes),
 		Title: contract.Clip(firstLine(c.mask(p.Title)), contract.MaxTitleBytes), Label: contract.Clip(firstLine(p.Label), maxProjectName),
-		State: p.State}
+		State: p.State, Outcome: p.Outcome}
 	if p.State == contract.SessionEnded {
 		x.Ended = now()
 	}
@@ -548,14 +562,17 @@ func (c *Core) pubEntry(e OneEntry, output bool) (store.PubEntry, error) {
 			Label: contract.Clip(strings.Join(strings.Fields(c.mask(e.Tool.Label)), " "), contract.MaxActivityBytes), State: e.Tool.State}
 		state = e.Tool.State
 	}
-	d := detail{}
-	d.Input, d.InputCut = clipBytes(c.mask(e.Input), contract.MaxDetailBytes)
-	d.Diff, d.DiffCut = clipBytes(c.mask(e.Diff), contract.MaxDetailBytes)
-	d.InputCut, d.DiffCut = d.InputCut || e.InputCut, d.DiffCut || e.DiffCut
+	d := detail{Input: e.Input, InputCut: e.InputCut, Diff: e.Diff, DiffCut: e.DiffCut}
 	if output {
-		d.Output, d.OutputCut = clipBytes(c.mask(e.Output), contract.MaxDetailBytes)
-		d.OutputCut = d.OutputCut || e.OutputCut
+		d.Output, d.OutputCut = e.Output, e.OutputCut
 	}
+	d = c.maskDetail(d)
+	d.Input, cut = clipBytes(d.Input, contract.MaxDetailBytes)
+	d.InputCut = d.InputCut || cut
+	d.Diff, cut = clipBytes(d.Diff, contract.MaxDetailBytes)
+	d.DiffCut = d.DiffCut || cut
+	d.Output, cut = clipBytes(d.Output, contract.MaxDetailBytes)
+	d.OutputCut = d.OutputCut || cut
 	body, _ := json.Marshal(ce)
 	det := ""
 	if d != (detail{}) {
@@ -565,18 +582,55 @@ func (c *Core) pubEntry(e OneEntry, output bool) (store.PubEntry, error) {
 	return store.PubEntry{Seq: e.Seq, Role: e.Role, Turn: e.Turn, Sub: e.Sub, State: state, Body: string(body), Detail: det, SrcRev: e.Rev}, nil
 }
 
+// maskDetail applies the rules of a Claude Code transcript's detail (see
+// transcript.Detail) to the detail of a published entry: the input masked,
+// and, when the input writes to a file that holds credentials (a path that
+// risk.SecretPath names), what it writes withheld, the diff dropped and
+// the output replaced by the mask; otherwise the diff and the output
+// masked. Nothing changes while the switch redact is off. It is applied
+// when an entry is stored and again when it is read, so that switching
+// redact on also covers the copies stored before.
+func (c *Core) maskDetail(d detail) detail {
+	if !c.Policy().Redact {
+		return d
+	}
+	in, _, secret := redact.Detail(d.Input)
+	d.Input = in
+	if secret {
+		d.Diff, d.DiffCut = "", false
+		if d.Output != "" {
+			d.Output, d.OutputCut = redact.Mask, false
+		}
+		return d
+	}
+	d.Diff = c.mask(d.Diff)
+	d.Output = c.mask(d.Output)
+	return d
+}
+
+// maskEntry masks the texts of a published compact entry as they are read.
+func (c *Core) maskEntry(e *contract.Entry) {
+	e.Text = c.mask(e.Text)
+	if e.Tool != nil {
+		e.Tool.Label = c.mask(e.Tool.Label)
+	}
+}
+
 // publishedDetail answers the query entry for a published entry: the
-// compact entry with its detail, and the output only when allowed.
-func publishedDetail(e store.IndexEntry, output bool) (contract.EntryDetail, error) {
+// compact entry with its detail, masked by the rules in force now, and the
+// output only when allowed.
+func (c *Core) publishedDetail(e store.IndexEntry, output bool) (contract.EntryDetail, error) {
 	var out contract.EntryDetail
 	if json.Unmarshal([]byte(e.Body), &out.Entry) != nil {
 		return out, fail(contract.ReasonUnknown, "entry %d cannot be read", e.Seq)
 	}
 	out.Seq = e.Seq
+	c.maskEntry(&out.Entry)
 	var d detail
 	if e.Detail != "" {
 		json.Unmarshal([]byte(e.Detail), &d)
 	}
+	d = c.maskDetail(d)
 	out.Input, out.InputCut, out.Diff, out.DiffCut = d.Input, d.InputCut, d.Diff, d.DiffCut
 	if output {
 		out.Output, out.OutputCut = d.Output, d.OutputCut

@@ -81,6 +81,8 @@ func (c *Core) RemoveUpstream(aid string) error {
 	if err := c.st.RemoveUpstream(aid); err != nil {
 		return err
 	}
+	c.st.Delete(upstreamDeclaredKey(aid))
+	c.forgetAcceptWork(aid)
 	if u.AllowedByUs && !c.needsPeer(aid) {
 		if err := c.node.RemovePeer(aid); err != nil {
 			c.logf("remove %s from the allow list: %v", short(aid), err)
@@ -162,6 +164,7 @@ func (c *Core) JoinUpstream(ctx context.Context, text string) (store.Upstream, e
 	if err := c.st.PutUpstream(u); err != nil {
 		return u, err
 	}
+	c.st.Set(upstreamDeclaredKey(p.AID), declaration(MemberFeatures))
 	c.st.Audit(p.AID, "upstream_joined", map[string]any{"name": u.Name, "contract": reply.Inbox.Contract})
 	c.logf("joined the device group of the Inbox %s (%s)", u.Name, short(p.AID))
 	c.bumpPanel()
@@ -186,7 +189,44 @@ func (c *Core) HelloUpstream(ctx context.Context, aid string, features []string)
 		feats = c.memberFeatures(aid, features)
 	}
 	lim := contract.DefaultLimits(contract.DeviceDesktop)
-	return c.call(ctx, aid, contract.CapQuery, contract.Query{Op: "hello", Contract: contract.Version, Features: feats, Limits: &lim})
+	raw, err := c.call(ctx, aid, contract.CapQuery, contract.Query{Op: "hello", Contract: contract.Version, Features: feats, Limits: &lim})
+	if err == nil && !u.Peer {
+		c.st.Set(upstreamDeclaredKey(aid), declaration(feats))
+	}
+	return raw, err
+}
+
+// upstreamDeclaredKey keeps what this Inbox last declared to an upstream
+// (declaration).
+func upstreamDeclaredKey(aid string) string { return "upstream-declared:" + aid }
+
+// declaration is the contract and the features this Inbox declares.
+func declaration(feats []string) string { return contract.Version + " " + strings.Join(feats, ",") }
+
+// RedeclareUpstreams declares this Inbox again to each upstream it is a
+// member of whose last declaration names another contract or other
+// features than this version declares: after an upgrade, the upstream
+// learns the new features (delegate among them) without a manual
+// `upstreams hello`. An upstream that cannot be reached is tried again
+// at the next run (hourly).
+func (c *Core) RedeclareUpstreams(ctx context.Context) {
+	ups, err := c.st.Upstreams()
+	if err != nil {
+		return
+	}
+	for _, u := range ups {
+		if u.Peer || c.st.Get(upstreamDeclaredKey(u.AID)) == declaration(c.memberFeatures(u.AID, nil)) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if _, err := c.HelloUpstream(ctx, u.AID, nil); err != nil {
+			c.logf("declare this Inbox to %s (%s) again: %v", u.Name, short(u.AID), err)
+			continue
+		}
+		c.logf("declared this Inbox to %s (%s) as contract %s", u.Name, short(u.AID), contract.Version)
+	}
 }
 
 // fromUpstream takes a message from an upstream Inbox.

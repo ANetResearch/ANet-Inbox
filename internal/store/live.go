@@ -64,6 +64,41 @@ func (s *Store) BumpSession(id string) int64 {
 	return rev
 }
 
+// ResetCursors gives every session a new epoch and raises its floor to its
+// new revision, so that every device's cursor is answered with reset and
+// the newest page: for a change that alters how every entry reads (the
+// switch redact). It returns the number of sessions.
+func (s *Store) ResetCursors() (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id FROM session`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		if _, err := tx.Exec(`UPDATE session SET epoch=?, rev=rev+1, rev_floor=rev+1 WHERE id=?`, NewEpoch(), id); err != nil {
+			return 0, err
+		}
+	}
+	if err := bumpList(tx); err != nil {
+		return 0, err
+	}
+	return len(ids), tx.Commit()
+}
+
 // SessionCursor returns the cursor of a session: its epoch (made at first
 // use), its revision and the oldest revision after which removals are
 // still known.
@@ -163,15 +198,15 @@ func (s *Store) PutPubSession(x Session) error {
 	if x.Started == 0 {
 		x.Started = t
 	}
-	_, err := s.db.Exec(`INSERT INTO session (id, source, source_ref, app, thread, agent, title, label, parent, state, started, updated, seen, ended, last_task, delegated, epoch)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET thread=excluded.thread, agent=excluded.agent,
+	_, err := s.db.Exec(`INSERT INTO session (id, source, source_ref, app, thread, agent, title, label, parent, state, outcome, started, updated, seen, ended, last_task, delegated, epoch)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET thread=excluded.thread, agent=excluded.agent, outcome=excluded.outcome,
 		  title=CASE WHEN excluded.title<>'' THEN excluded.title ELSE session.title END,
 		  label=CASE WHEN excluded.label<>'' THEN excluded.label ELSE session.label END,
 		  parent=excluded.parent, state=excluded.state, updated=excluded.updated, seen=excluded.seen, ended=excluded.ended,
 		  last_task=CASE WHEN excluded.last_task<>'' THEN excluded.last_task ELSE session.last_task END,
 		  delegated=MAX(session.delegated, excluded.delegated)`,
-		x.ID, x.Source, x.SourceRef, x.App, x.Thread, x.Agent, x.Title, x.Label, x.Parent, x.State, x.Started, t, t, x.Ended, x.LastTask, b2i(x.Delegated), NewEpoch())
+		x.ID, x.Source, x.SourceRef, x.App, x.Thread, x.Agent, x.Title, x.Label, x.Parent, x.State, x.Outcome, x.Started, t, t, x.Ended, x.LastTask, b2i(x.Delegated), NewEpoch())
 	return err
 }
 
@@ -517,9 +552,19 @@ func (s *Store) UpdateDelegation(id string, fn func(d *Delegation) bool) (Delega
 		return d, false, err
 	}
 	d.Rev, d.Updated = rev, Now()
-	if _, err := tx.Exec(`UPDATE delegation SET state=?, reason=?, remote_task=?, step=?, result=?, updated=?, rev=? WHERE id=?`,
-		d.State, d.Reason, d.RemoteTask, d.Step, d.Result, d.Updated, d.Rev, id); err != nil {
+	// The message, with the brief, is kept only to be sent again while the
+	// delegation waits to be accepted: once it leaves sent, it is dropped,
+	// with the body of the settled queue entry that carried it.
+	if _, err := tx.Exec(`UPDATE delegation SET state=?, reason=?, remote_task=?, step=?, result=?, updated=?, rev=?,
+		body=CASE WHEN ?='sent' THEN body ELSE '' END WHERE id=?`,
+		d.State, d.Reason, d.RemoteTask, d.Step, d.Result, d.Updated, d.Rev, d.State, id); err != nil {
 		return d, false, err
+	}
+	if d.State != "sent" {
+		d.Body = ""
+		if _, err := tx.Exec(`UPDATE outbox SET body='' WHERE msg_id=? AND device=? AND kind='task' AND state IN ('done','failed','cancelled')`, id, d.Target); err != nil {
+			return d, false, err
+		}
 	}
 	return d, true, tx.Commit()
 }
