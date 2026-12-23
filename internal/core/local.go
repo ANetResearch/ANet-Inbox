@@ -43,10 +43,16 @@ func (c *Core) LocalClient() store.Device {
 // the application declares; sync, which reads a device's queue, is not
 // offered.
 func (c *Core) LocalQuery(q QueryArgs) (any, error) {
+	return c.LocalQueryCtx(context.Background(), q)
+}
+
+// LocalQueryCtx is LocalQuery for a call that ends with ctx (a waiting
+// read of 1.3).
+func (c *Core) LocalQueryCtx(ctx context.Context, q QueryArgs) (any, error) {
 	switch q.Op {
 	case "hello":
 		if q.Contract != "" && (!contract.ValidToken(q.Contract, 8) || !strings.HasPrefix(q.Contract, "1.")) {
-			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0, 1.1, 1.2)")
+			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0 to 1.3)")
 		}
 		d := c.LocalClient()
 		if q.Contract != "" {
@@ -62,12 +68,15 @@ func (c *Core) LocalQuery(q QueryArgs) (any, error) {
 		}
 		b, _ := json.Marshal(map[string]any{"contract": d.Contract, "features": d.Features})
 		c.st.Set(localClientKey, string(b))
-		return Hello{Inbox: InboxInfo{AID: c.self, Name: c.cfg.Name, Version: c.Version, Contract: contract.Version, Features: contract.InboxFeatures},
-			Device: d, Time: now()}, nil
+		return Hello{Inbox: c.inboxInfo(), Device: d, Time: now()}, nil
 	case "sync":
 		return nil, fail("bad_op", "sync reads a device's queue; the local interface has none")
 	}
-	return c.ownerQuery(c.LocalClient(), q)
+	if q.Op == "presence" {
+		visible := q.Visible == nil || *q.Visible
+		return contract.PresenceReply{OK: true, Time: now()}, c.ReportDesktopPresence(visible, q.Focus)
+	}
+	return c.ownerQuery(ctx, c.LocalClient(), q)
 }
 
 // TaskText is the answer to the owner's text to a task from this
@@ -184,6 +193,11 @@ func refusal(err error) error {
 // upstream with hello.
 func upstreamFeaturesKey(aid string) string { return "upstream-features:" + aid }
 
+// memberExtras are the features the owner's application may ask this
+// Inbox to declare to an upstream: those of 1.2 and 1.3 it reads through
+// the query proxy.
+var memberExtras = []string{contract.FeatSession, contract.FeatTranscript, contract.FeatResume, contract.FeatLive, contract.FeatSubtasks, contract.FeatStart}
+
 // memberFeatures are the features this Inbox declares to an upstream:
 // MemberFeatures and those of 1.2 the owner's application asked for
 // (session, transcript, resume), remembered for the next hello.
@@ -193,7 +207,7 @@ func (c *Core) memberFeatures(aid string, asked []string) []string {
 		json.Unmarshal([]byte(c.st.Get(upstreamFeaturesKey(aid))), &extra)
 	} else {
 		for _, f := range asked {
-			if (f == contract.FeatSession || f == contract.FeatTranscript || f == contract.FeatResume) && !slices.Contains(extra, f) {
+			if slices.Contains(memberExtras, f) && !slices.Contains(extra, f) {
 				extra = append(extra, f)
 			}
 		}

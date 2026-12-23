@@ -52,6 +52,14 @@ type Core struct {
 	indexing map[string]*sync.Mutex    // session → the lock of its transcript index
 	resumes  map[string]*pendingResume // session → a run started for a device, until its first turn
 
+	// Contract 1.3.
+	sessSig  map[string]chan struct{}        // session (listKey: any) → closed at its next change
+	waits    map[string]map[string]*waitSlot // device → session → its waiting read
+	presence map[string]presence             // device (this Inbox's AID: ANet One here) → its latest report
+	indexQ   chan string                     // sessions to index (indexSoon)
+	indexDue map[string]bool                 // sessions in indexQ
+	delegSig chan struct{}                   // closed at the next change of a delegation
+
 	// Resumer starts the headless runs that resume sessions (contract 1.2);
 	// nil: sessions are not resumed.
 	Resumer Resumer
@@ -77,6 +85,8 @@ func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, s
 		kick: make(chan struct{}, 1), urgent: map[string][]int64{}, panelSig: make(chan struct{}),
 		budgets: routing.NewBudgets(), loc: time.Local, wk: wakes{dev: map[string]*wakeState{}},
 		steps: map[string]int64{}, indexing: map[string]*sync.Mutex{}, resumes: map[string]*pendingResume{},
+		sessSig: map[string]chan struct{}{}, waits: map[string]map[string]*waitSlot{}, presence: map[string]presence{},
+		indexQ: make(chan string, 256), indexDue: map[string]bool{}, delegSig: make(chan struct{}),
 	}
 	c.Waker = c.queueWake
 	pol, err := routing.Parse(st.Routing())
@@ -264,7 +274,12 @@ func (c *Core) RemoveDevice(aid string) error {
 	}
 	c.st.Audit(aid, "device_removed", map[string]any{"name": d.Name})
 	c.forgetWakes(aid)
-	return c.st.RemoveDevice(aid)
+	c.forgetPresence(aid)
+	if err := c.st.RemoveDevice(aid); err != nil {
+		return err
+	}
+	c.dropUnwanted()
+	return nil
 }
 
 func short(aid string) string {
@@ -535,6 +550,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 	if err != nil {
 		return rec, err
 	}
+	c.sessionChanged(task.Session)
 	c.logf("ask %s (risk %d) sent to %d devices", m.ID, a.Risk, sent)
 	if task.ID != "" && !task.Ended() {
 		c.TaskStatus(task.ID, contract.Status{State: "waiting", Ev: contract.EvWaiting, Ask: m.ID})
@@ -625,8 +641,11 @@ func (c *Core) CancelAsk(id string) error {
 func (c *Core) closeAsk(a store.Ask, reason, byName string, choice *int) {
 	c.wake(a.Msg.ID)
 	if a.TaskID != "" {
-		if t, ok, _ := c.st.Task(a.TaskID); ok && !t.Ended() && !t.Provisional {
-			defer c.TaskStatus(t.ID, contract.Status{State: "running", Ev: contract.EvResumed})
+		if t, ok, _ := c.st.Task(a.TaskID); ok {
+			defer c.sessionChanged(t.Session)
+			if !t.Ended() && !t.Provisional {
+				defer c.TaskStatus(t.ID, contract.Status{State: "running", Ev: contract.EvResumed})
+			}
 		}
 	}
 	holders, err := c.st.CancelPending(a.Msg.ID)
@@ -792,7 +811,7 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 	case contract.KindAnswer:
 		ack = c.answer(d, m)
 	case contract.KindTask:
-		if m.Task != nil && m.Task.Op == "cancel" {
+		if m.Task != nil && m.Task.Op == contract.OpCancel {
 			if err := c.CancelTask(m.ReplyTo, d.Name); err != nil {
 				ack.Task, ack.Reason = "refused", contract.ReasonUnknown
 			} else {
@@ -800,7 +819,23 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 			}
 			break
 		}
+		if m.Task != nil && m.Task.Op == contract.OpNew {
+			ack = c.startTask(d, m)
+			break
+		}
+		if m.Task != nil && m.Task.Op == contract.OpDelegate {
+			if name, ok := c.delegateFrom(caller); ok {
+				ack = c.acceptDelegate(caller, name, m)
+			} else {
+				ack.Task, ack.Reason = "refused", contract.ReasonNotOwner
+			}
+			break
+		}
 		ack.Task = c.newTask(caller, d.Name, "device", m, files)
+	case contract.KindStatus, contract.KindResult:
+		// Another of the owner's computers reports on a task this Inbox
+		// delegated to it.
+		c.delegationProgress(caller, m)
 	case contract.KindRead:
 		// Read marks go to the owner's other devices that keep them.
 		only := map[string]bool{}
@@ -1075,6 +1110,8 @@ func (c *Core) finish(id, state, text, agent string, idle *int) error {
 	ev := c.taskEvent(t, routing.Lifecycle, map[string]string{"done": routing.EvDone, "failed": routing.EvFailed, "cancelled": routing.EvCancelled}[state])
 	ev.Present = !c.ownerAway(t.Headless, false, idle)
 	_, err = c.deliver(m, spec{ev: ev})
+	c.returnDelegated(t, m)
+	c.sessionChanged(t.Session)
 	return err
 }
 
@@ -1163,6 +1200,7 @@ func (c *Core) Run(ctx context.Context) {
 	defer prune.Stop()
 	release := time.NewTicker(time.Minute)
 	defer release.Stop()
+	go c.runIndexer(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -1182,6 +1220,7 @@ func (c *Core) Run(ctx context.Context) {
 			prune.Reset(time.Hour)
 		case <-release.C:
 			c.releasePeers()
+			c.expireDelegations()
 		}
 	}
 }
@@ -1214,6 +1253,12 @@ func (c *Core) Prune() {
 		c.logf("retention: %v", err)
 		return
 	}
+	if n, err := c.st.PruneRemoved(t - contract.TombstoneDays*day); err != nil {
+		c.logf("retention: %v", err)
+	} else if n > 0 {
+		c.logf("retention: forgot %d removed transcript entries", n)
+	}
+	c.dropUnwanted()
 	for _, f := range p.Files {
 		// Only files the Inbox wrote, in its own directory.
 		if filepath.Dir(filepath.Clean(f)) == filepath.Clean(c.lay.Files()) {
@@ -1328,6 +1373,7 @@ func (c *Core) sendOne(ctx context.Context, d store.Delivery) {
 		c.logf("send %s to %s: %v", d.MsgID, short(d.Device), err)
 		if final {
 			c.settleUpstream(d, nil, err.Error())
+			c.settleDelegation(d, nil, err.Error())
 		}
 		return
 	}
@@ -1375,6 +1421,7 @@ func (c *Core) settle(d store.Delivery, task node.Task) {
 		c.st.MarkDone(d.Seq, string(task.Observed))
 		c.st.TouchDevice(d.Device)
 		c.settleUpstream(d, task.Observed, "")
+		c.settleDelegation(d, task.Observed, "")
 		return
 	}
 	reason := task.Reason
@@ -1395,6 +1442,7 @@ func (c *Core) settle(d store.Delivery, task node.Task) {
 	c.st.Retry(d.Seq, backoff[min(d.Attempts, len(backoff)-1)], reason, final)
 	if final {
 		c.settleUpstream(d, nil, reason)
+		c.settleDelegation(d, nil, reason)
 	}
 	c.logf("delivery of %s to %s ended %s (%s)%s", d.MsgID, short(d.Device), task.State, reason, map[bool]string{true: "; given up", false: "; will retry"}[final])
 }

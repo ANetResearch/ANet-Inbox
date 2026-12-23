@@ -178,9 +178,10 @@ func (c *Core) recordActivity(key string, t store.Task, open bool, activity stri
 // pending, messages, get) answer as before 1.2. Devices of 1.2 read the
 // session fields as delivered and with the queries session and sessions.
 func withoutSession(m contract.Message) contract.Message {
-	if m.Task != nil && (m.Task.Session != "" || m.Task.Prompt != "") {
+	if m.Task != nil && (m.Task.Session != "" || m.Task.Prompt != "" || m.Task.Parent != "" || m.Task.Ref != "" || m.Task.ParentTitle != "") {
 		t := *m.Task
 		t.Session, t.Turn, t.Prompt, t.Origin = "", 0, "", ""
+		t.Parent, t.Ref, t.ParentTitle = "", "", "" // 1.3
 		m.Task = &t
 	}
 	return m
@@ -208,6 +209,9 @@ func (c *Core) sessionInfo(s store.Session, d store.Device, acc routing.Access) 
 	if s.Cwd == "" {
 		_, label, _ = strings.Cut(s.Thread, ":")
 	}
+	if s.Label != "" {
+		label = s.Label
+	}
 	info := contract.SessionInfo{ID: s.ID, Thread: s.Thread, App: s.App, Agent: s.Agent, Host: contract.Clip(c.cfg.Name, contract.MaxNameBytes),
 		Label: label, Title: s.Title, Started: s.Started, Updated: s.Updated, Turns: s.Turns, Task: s.LastTask, Waiting: waiting}
 	if info.Title == "" {
@@ -216,16 +220,7 @@ func (c *Core) sessionInfo(s store.Session, d store.Device, acc routing.Access) 
 	if info.Title == "" && ok {
 		info.Title = last.Title
 	}
-	switch {
-	case len(waiting) > 0:
-		info.State = contract.SessionWaiting
-	case ok && !last.Ended():
-		info.State = contract.SessionWorking
-	case s.Ended > 0:
-		info.State = contract.SessionEnded
-	default:
-		info.State = contract.SessionIdle
-	}
+	info.State = sessionState(s, waiting, last, ok)
 	info.Last.At = s.Updated
 	if ok {
 		if acc.Prompts && last.PromptOrigin == contract.OriginOwner {
@@ -244,9 +239,47 @@ func (c *Core) sessionInfo(s store.Session, d store.Device, acc routing.Access) 
 	if info.State == contract.SessionWorking || info.State == contract.SessionWaiting {
 		info.Last.Tool = s.Activity
 	}
-	info.Transcript = acc.Transcripts == routing.TranscriptsCompact && has12(d, contract.FeatTranscript) && readable(s.Transcript)
+	info.Transcript = acc.Transcripts == routing.TranscriptsCompact && has12(d, contract.FeatTranscript) && transcriptExists(s)
 	info.Resumable = c.resumable(s, d, acc, info.State)
+	if has13(d, contract.FeatSubtasks) {
+		info.Parent, info.Ref = s.Parent, c.self+"/"+s.ID
+		info.Children = c.children(s)
+	}
+	if has13(d, contract.FeatLive) {
+		info.Rev = s.Rev
+	}
 	return info
+}
+
+// sessionState is the state of a session: waiting while a request is
+// open, working while a turn is, else ended or idle. A session a
+// publisher reports (ANet One) has the state the publisher gives.
+func sessionState(s store.Session, waiting []string, last store.Task, ok bool) string {
+	switch {
+	case len(waiting) > 0:
+		return contract.SessionWaiting
+	case published(s) && s.State != "":
+		return s.State
+	case ok && !last.Ended():
+		return contract.SessionWorking
+	case s.Ended > 0:
+		return contract.SessionEnded
+	}
+	return contract.SessionIdle
+}
+
+// published reports whether a session's transcript is a copy its
+// application publishes (ANet One) rather than an agent's file the Inbox
+// indexes.
+func published(s store.Session) bool { return s.Source == oneSource }
+
+// transcriptExists reports whether a session has a transcript to read: a
+// copy published here, or the agent's file.
+func transcriptExists(s store.Session) bool {
+	if published(s) {
+		return s.PubEpoch != ""
+	}
+	return readable(s.Transcript)
 }
 
 // readable reports whether a transcript file exists as a regular file.
@@ -270,8 +303,9 @@ func (c *Core) sessionsOf(d store.Device) (routing.Access, error) {
 	return acc, nil
 }
 
-// Sessions answers the query sessions for a device.
-func (c *Core) Sessions(d store.Device, state string, since int64, limit int) (contract.SessionsReply, error) {
+// Sessions answers the query sessions for a device; roots leaves out
+// sessions that are subtasks (1.3).
+func (c *Core) Sessions(d store.Device, state string, since int64, limit int, roots bool) (contract.SessionsReply, error) {
 	acc, err := c.sessionsOf(d)
 	if err != nil {
 		return contract.SessionsReply{}, err
@@ -286,7 +320,7 @@ func (c *Core) Sessions(d store.Device, state string, since int64, limit int) (c
 	if limit <= 0 || limit > contract.MaxSessions {
 		limit = contract.MaxSessions
 	}
-	ss, more, err := c.st.Sessions(store.SessionFilter{State: state, Since: since, Recent: now() - 7*86400, Limit: limit})
+	ss, more, err := c.st.Sessions(store.SessionFilter{State: state, Since: since, Recent: now() - 7*86400, Limit: limit, Roots: roots})
 	if err != nil {
 		return contract.SessionsReply{}, err
 	}
@@ -390,6 +424,12 @@ func (c *Core) transcriptOf(d store.Device, id string) (store.Session, routing.A
 	if !ok {
 		return s, acc, fail(contract.ReasonUnknownSession, "no session %s", id)
 	}
+	if published(s) {
+		if s.PubEpoch == "" {
+			return s, acc, fail(contract.ReasonTranscriptGone, "no copy of the transcript of session %s is kept", id)
+		}
+		return s, acc, nil
+	}
 	if !readable(s.Transcript) {
 		return s, acc, fail(contract.ReasonTranscriptGone, "the transcript of session %s no longer exists", id)
 	}
@@ -412,13 +452,20 @@ func (c *Core) indexTranscript(s store.Session) error {
 	mu := c.indexLock(s.ID)
 	mu.Lock()
 	defer mu.Unlock()
+	changed := false
+	defer func() {
+		if changed {
+			c.sessionSignal(s.ID)
+		}
+	}()
 	for {
 		more := false
-		err := c.st.UpdateIndex(s.ID, func(ix *store.Index, st store.IndexState) (store.IndexState, error) {
+		ch, err := c.st.UpdateIndex(s.ID, func(ix *store.Index, st store.IndexState) (store.IndexState, error) {
 			next, m, err := transcript.Index(s.Transcript, st, ix, indexBudget)
 			more = m
 			return next, err
 		})
+		changed = changed || ch
 		if err != nil || !more {
 			return err
 		}
@@ -469,12 +516,10 @@ func (c *Core) Transcript(d store.Device, id string, before, after int64, limit 
 			es = es[1:]
 		}
 	}
-	f, err := os.Open(s.Transcript)
+	entries, err := c.renderEntries(s, es)
 	if err != nil {
-		return contract.TranscriptReply{}, fail(contract.ReasonTranscriptGone, "the transcript of session %s no longer exists", id)
+		return contract.TranscriptReply{}, err
 	}
-	defer f.Close()
-	entries := transcript.Render(f, es, c.options(s))
 	sizes := make([]int, len(entries))
 	total := 128
 	for i, e := range entries {
@@ -499,6 +544,28 @@ func (c *Core) Transcript(d store.Device, id string, before, after int64, limit 
 	return out, nil
 }
 
+// renderEntries maps index entries to compact entries: from the agent's
+// file, or from the copy a publisher stored.
+func (c *Core) renderEntries(s store.Session, es []store.IndexEntry) ([]contract.Entry, error) {
+	if published(s) {
+		out := make([]contract.Entry, 0, len(es))
+		for _, e := range es {
+			var ce contract.Entry
+			if json.Unmarshal([]byte(e.Body), &ce) == nil {
+				ce.Seq = e.Seq
+				out = append(out, ce)
+			}
+		}
+		return out, nil
+	}
+	f, err := os.Open(s.Transcript)
+	if err != nil {
+		return nil, fail(contract.ReasonTranscriptGone, "the transcript of session %s no longer exists", s.ID)
+	}
+	defer f.Close()
+	return transcript.Render(f, es, c.options(s)), nil
+}
+
 // Entry answers the query entry: one entry in full.
 func (c *Core) Entry(d store.Device, id string, seq int64) (contract.EntryDetail, error) {
 	s, acc, err := c.transcriptOf(d, id)
@@ -511,6 +578,9 @@ func (c *Core) Entry(d store.Device, id string, seq int64) (contract.EntryDetail
 	}
 	if len(es) == 0 || seq <= 0 {
 		return contract.EntryDetail{}, fail(contract.ReasonUnknown, "no entry %d", seq)
+	}
+	if published(s) {
+		return publishedDetail(es[0], acc.ToolOutput)
 	}
 	f, err := os.Open(s.Transcript)
 	if err != nil {

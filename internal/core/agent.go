@@ -34,6 +34,8 @@ type TaskRequest struct {
 	// turn a session's hooks opened), that task is shown and returned
 	// instead of a new one.
 	Attach bool `json:"attach,omitempty"`
+	// Parent names the task this one is a subtask of (1.3).
+	Parent string `json:"parent,omitempty"`
 
 	// A turn of an agent session (set by Turn, never by a caller).
 	session, prompt, origin, promptID, from, fromName string
@@ -72,6 +74,11 @@ func (c *Core) StartTask(r TaskRequest) (t store.Task, fresh bool, err error) {
 	if r.App != "" && !slicesContains(apps, r.App) {
 		return t, false, fail("bad_app", "unknown application %q", r.App)
 	}
+	if r.Parent != "" {
+		if _, ok, _ := c.st.Task(r.Parent); !ok {
+			return t, false, fail("unknown_task", "no parent task %s", r.Parent)
+		}
+	}
 	if r.Source == "" {
 		r.Source = r.App
 	}
@@ -95,7 +102,8 @@ func (c *Core) StartTask(r TaskRequest) (t store.Task, fresh bool, err error) {
 	}
 	t = store.Task{ID: contract.NewID("t-"), Thread: r.Thread, Text: title, Title: title, State: "claimed", Source: r.Source, SourceRef: ref,
 		App: r.App, Agent: contract.Clip(c.agent(r.Agent), contract.MaxNameBytes), Headless: r.Headless, Provisional: r.Provisional,
-		Session: r.session, Turn: r.turn, Prompt: r.prompt, PromptOrigin: r.origin, PromptID: r.promptID, From: r.from, Origin: r.fromName}
+		Session: r.session, Turn: r.turn, Prompt: r.prompt, PromptOrigin: r.origin, PromptID: r.promptID, From: r.from, Origin: r.fromName,
+		Parent: r.Parent}
 	if t.Provisional {
 		after := r.VisibleAfter
 		if after <= 0 {
@@ -233,6 +241,8 @@ func (c *Core) TaskStatus(id string, st contract.Status) error {
 		return err
 	}
 	_, err = c.deliver(m, spec{ev: c.taskEvent(t, class, ev), notice: c.statusNotice(t)})
+	c.returnDelegated(t, m)
+	c.sessionChanged(t.Session)
 	return err
 }
 

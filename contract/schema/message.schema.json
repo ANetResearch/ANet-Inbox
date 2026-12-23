@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ANetResearch/ANet-Inbox/contract/schema/message.schema.json",
-  "title": "ANet Inbox contract 1.2: the argument object of message.send/1",
-  "description": "Receivers ignore unknown fields and treat an unknown kind as text. The fields marked 1.1 and 1.2 are optional; a receiver treats a 1.1 field whose value it does not know as absent. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at, the forms and their types, the bounds of multi) are in contract/validate.go (ValidateAsk, CheckAsk).",
+  "title": "ANet Inbox contract 1.3: the argument object of message.send/1",
+  "description": "Receivers ignore unknown fields and treat an unknown kind as text. The fields marked 1.1, 1.2 and 1.3 are optional; a receiver treats a 1.1 field whose value it does not know as absent. Rules that JSON Schema cannot express (option 0 of an approval allows, high risk allows scope once only, expiry within 24 hours of at, the forms and their types, the bounds of multi) are in contract/validate.go (ValidateAsk, CheckAsk).",
   "type": "object",
   "required": [
     "id",
@@ -76,8 +76,11 @@
         },
         "op": {
           "enum": [
-            "cancel"
-          ]
+            "cancel",
+            "new",
+            "delegate"
+          ],
+          "description": "cancel (with reply_to). 1.3: new starts a task in a project (text, project, role); delegate gives another of the owner's computers a subtask (brief, project, role, notify)."
         },
         "ctx": {
           "type": "array",
@@ -140,9 +143,42 @@
             "system"
           ],
           "description": "1.2. owner: typed by a person; system: text the agent's harness injected as a prompt. A receiver treats another value as absent."
+        },
+        "parent": {
+          "$ref": "#/$defs/id",
+          "description": "1.3. The task this one is a subtask of; only to receivers with the feature subtasks."
+        },
+        "ref": {
+          "type": "string",
+          "pattern": "^bafy[a-z2-7]{55}/s-[a-z2-7]{16}$",
+          "description": "1.3. The global reference of the task's session: the computer's AID and the session key."
+        },
+        "parent_title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "1.3. The parent task's title, also for a task delegated from another computer."
+        },
+        "project": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+          "description": "1.3. new, delegate: a project of the query projects; absent for the folder ANet Tasks."
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+          "description": "1.3. new, delegate: the agent role."
+        },
+        "brief": {
+          "type": "string",
+          "maxLength": 12288,
+          "description": "1.3. delegate: the hand-over briefing, at most 12 KiB."
+        },
+        "notify": {
+          "type": "boolean",
+          "description": "1.3. delegate: the delegating agent wants the result (default true)."
         }
       },
-      "description": "1.0: the parameters of kind task (trust, due, op, ctx). 1.1: on any message about a task, the task object. 1.2: session, turn, prompt and origin for a turn of an agent session."
+      "description": "1.0: the parameters of kind task (trust, due, op, ctx). 1.1: on any message about a task, the task object. 1.2: session, turn, prompt and origin for a turn of an agent session. 1.3: parent, ref and parent_title of a subtask; project, role, brief and notify of task.op new and delegate."
     },
     "status": {
       "type": "object",

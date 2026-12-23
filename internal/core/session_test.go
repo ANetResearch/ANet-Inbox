@@ -177,10 +177,10 @@ func TestSessionQueries(t *testing.T) {
 	c.Turn(post)
 
 	// Devices without the feature, and the switch.
-	if _, err := c.Sessions(device(t, c, phoneAID), "", 0, 0); reason(err) != "bad_op" {
+	if _, err := c.Sessions(device(t, c, phoneAID), "", 0, 0, false); reason(err) != "bad_op" {
 		t.Fatalf("1.1 phone: %v", err)
 	}
-	r, err := c.Sessions(d, "", 0, 0)
+	r, err := c.Sessions(d, "", 0, 0, false)
 	if err != nil || len(r.Sessions) != 1 {
 		t.Fatalf("sessions %+v %v", r, err)
 	}
@@ -211,7 +211,7 @@ func TestSessionQueries(t *testing.T) {
 		t.Fatalf("unknown session: %v", err)
 	}
 	patch(t, c, `{"devices":{"`+phone12AID+`":{"sessions":false}}}`)
-	if _, err := c.Sessions(d, "", 0, 0); reason(err) != contract.ReasonSessionsOff {
+	if _, err := c.Sessions(d, "", 0, 0, false); reason(err) != contract.ReasonSessionsOff {
 		t.Fatalf("sessions off: %v", err)
 	}
 	patch(t, c, `{"devices":{"`+phone12AID+`":{"sessions":null}}}`)
@@ -221,7 +221,7 @@ func TestSessionQueries(t *testing.T) {
 		t.Fatalf("transcript off: %v", err)
 	}
 	patch(t, c, `{"transcripts":"compact"}`)
-	if r, _ := c.Sessions(d, "", 0, 0); !r.Sessions[0].Transcript {
+	if r, _ := c.Sessions(d, "", 0, 0, false); !r.Sessions[0].Transcript {
 		t.Fatal("the transcript is not offered")
 	}
 	page, err := c.Transcript(d, key, 0, 0, 0)
@@ -280,7 +280,7 @@ func TestSessionQueries(t *testing.T) {
 	if _, err := c.Transcript(d, key, 0, 0, 0); reason(err) != contract.ReasonTranscriptGone {
 		t.Fatalf("gone: %v", err)
 	}
-	if r, _ := c.Sessions(d, "", 0, 0); r.Sessions[0].Transcript {
+	if r, _ := c.Sessions(d, "", 0, 0, false); r.Sessions[0].Transcript {
 		t.Fatal("a missing transcript is offered")
 	}
 }
@@ -419,11 +419,11 @@ func TestResume(t *testing.T) {
 	if ack := text("m-r3"); ack.Reason != contract.ReasonSessionBusy {
 		t.Fatalf("held by the terminal %+v", ack)
 	}
-	if s, _ := c.Sessions(d, "", 0, 0); s.Sessions[0].Resumable {
+	if s, _ := c.Sessions(d, "", 0, 0, false); s.Sessions[0].Resumable {
 		t.Fatal("resumable while held")
 	}
 	c.Turn(sessionTurn("end", tp))
-	if s, _ := c.Sessions(d, "", 0, 0); !s.Sessions[0].Resumable || s.Sessions[0].State != contract.SessionEnded {
+	if s, _ := c.Sessions(d, "", 0, 0, false); !s.Sessions[0].Resumable || s.Sessions[0].State != contract.SessionEnded {
 		t.Fatalf("after the end %+v", s.Sessions[0])
 	}
 	f.busy = true

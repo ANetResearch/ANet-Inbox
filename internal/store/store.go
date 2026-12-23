@@ -178,6 +178,50 @@ CREATE TABLE tx_part (
 CREATE INDEX tx_part_seq ON tx_part(session, seq);
 CREATE TABLE tx_key (session TEXT NOT NULL, key TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (session, key));
 `,
+	// 5: contract 1.3. A session's cursor (the epoch of its numbering, the
+	// revision of its latest change, the oldest revision whose removals are
+	// still known), its parent session, project label and whether it runs a
+	// task delegated from another computer, and what ANet One published of
+	// it; the revision of each transcript entry, and the content of an
+	// entry ANet One published (the compact entry and its detail); the
+	// tombstones of removed entries; a task's parent, global reference,
+	// parent title, project, role, the application it is routed to and
+	// whether its delegator wants the result; and the subtasks this Inbox
+	// delegated to the owner's other computers.
+	`
+ALTER TABLE session ADD COLUMN epoch TEXT NOT NULL DEFAULT '';
+ALTER TABLE session ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session ADD COLUMN rev_floor INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session ADD COLUMN parent TEXT NOT NULL DEFAULT '';
+ALTER TABLE session ADD COLUMN label TEXT NOT NULL DEFAULT '';
+ALTER TABLE session ADD COLUMN delegated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE session ADD COLUMN pub_epoch TEXT NOT NULL DEFAULT '';
+ALTER TABLE session ADD COLUMN state TEXT NOT NULL DEFAULT '';
+CREATE INDEX session_parent ON session(parent);
+ALTER TABLE tx_entry ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tx_entry ADD COLUMN body TEXT NOT NULL DEFAULT '';
+ALTER TABLE tx_entry ADD COLUMN detail TEXT NOT NULL DEFAULT '';
+ALTER TABLE tx_entry ADD COLUMN src_rev INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX tx_entry_rev ON tx_entry(session, rev);
+CREATE TABLE tx_removed (session TEXT NOT NULL, seq INTEGER NOT NULL, rev INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (session, seq));
+CREATE INDEX tx_removed_rev ON tx_removed(session, rev);
+ALTER TABLE task ADD COLUMN parent TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN parent_title TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN project TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN role TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN route TEXT NOT NULL DEFAULT '';
+ALTER TABLE task ADD COLUMN notify INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX task_parent ON task(parent);
+CREATE TABLE delegation (
+  id TEXT PRIMARY KEY, target TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', brief_hash TEXT NOT NULL DEFAULT '',
+  project TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT '', notify INTEGER NOT NULL DEFAULT 1,
+  parent_task TEXT NOT NULL DEFAULT '', parent_session TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', remote_task TEXT NOT NULL DEFAULT '', step TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, rev INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX delegation_rev ON delegation(rev);
+CREATE INDEX delegation_parent ON delegation(parent_session);
+`,
 }
 
 // SchemaVersion is the schema version this package writes.
@@ -639,6 +683,15 @@ type Task struct {
 	PromptOrigin string `json:"-"` // owner or system
 	PromptID     string `json:"-"` // the agent's own id of the prompt, to find it in the transcript
 	Steps        []Step `json:"-"` // the milestones
+
+	// Contract 1.3. Sent only as the task object of 1.3 allows.
+	Parent      string `json:"-"` // the task this one is a subtask of
+	Ref         string `json:"-"` // the global reference of its session, <computer AID>/<session key>
+	ParentTitle string `json:"-"` // the parent's title (a task delegated from another computer)
+	Project     string `json:"-"` // the project it was started in
+	Role        string `json:"-"` // the agent role it names
+	Route       string `json:"-"` // the application that takes it: "" for the Inbox's agents, anet-one
+	NoNotify    bool   `json:"-"` // a delegated task whose delegator does not want the result
 }
 
 // Step is a milestone of a task.
@@ -655,10 +708,11 @@ func (t Task) Ended() bool { return t.State == "done" || t.State == "failed" || 
 func (s *Store) PutTask(t Task) (bool, error) {
 	res, err := s.db.Exec(`INSERT OR IGNORE INTO task (id, thread, from_aid, text, voice, state, created, updated,
 		source, source_ref, title, origin, app, agent, visible, promote_at, after, headless,
-		session, turn, prompt, prompt_origin, prompt_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		session, turn, prompt, prompt_origin, prompt_id, parent, ref, parent_title, project, role, route, notify)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.Thread, t.From, t.Text, t.Voice, t.State, Now(), Now(),
 		t.Source, t.SourceRef, t.Title, t.Origin, t.App, t.Agent, b2i(!t.Provisional), t.PromoteAt, t.After, b2i(t.Headless),
-		t.Session, t.Turn, t.Prompt, t.PromptOrigin, t.PromptID)
+		t.Session, t.Turn, t.Prompt, t.PromptOrigin, t.PromptID, t.Parent, t.Ref, t.ParentTitle, t.Project, t.Role, t.Route, b2i(!t.NoNotify))
 	if err != nil {
 		return false, err
 	}
@@ -668,16 +722,16 @@ func (s *Store) PutTask(t Task) (bool, error) {
 
 const taskCols = `id, thread, from_aid, text, voice, state, created, updated, result,
 	source, source_ref, title, origin, app, agent, visible, promote_at, after, headless, progress,
-	session, turn, prompt, prompt_origin, prompt_id, steps`
+	session, turn, prompt, prompt_origin, prompt_id, steps, parent, ref, parent_title, project, role, route, notify`
 
 func scanTask(r scanner) (Task, error) {
 	var t Task
-	var visible, headless int
+	var visible, headless, notify int
 	var progress, steps string
 	err := r.Scan(&t.ID, &t.Thread, &t.From, &t.Text, &t.Voice, &t.State, &t.Created, &t.Updated, &t.Result,
 		&t.Source, &t.SourceRef, &t.Title, &t.Origin, &t.App, &t.Agent, &visible, &t.PromoteAt, &t.After, &headless, &progress,
-		&t.Session, &t.Turn, &t.Prompt, &t.PromptOrigin, &t.PromptID, &steps)
-	t.Provisional, t.Headless = visible == 0, headless != 0
+		&t.Session, &t.Turn, &t.Prompt, &t.PromptOrigin, &t.PromptID, &steps, &t.Parent, &t.Ref, &t.ParentTitle, &t.Project, &t.Role, &t.Route, &notify)
+	t.Provisional, t.Headless, t.NoNotify = visible == 0, headless != 0, notify == 0
 	if progress != "" {
 		var st contract.Status
 		if json.Unmarshal([]byte(progress), &st) == nil {
@@ -804,14 +858,15 @@ func (s *Store) OpenTask(thread string) (Task, bool, error) {
 }
 
 // ClaimTask marks the oldest open task of a thread (any thread when empty)
-// as claimed and returns it.
+// as claimed and returns it. Tasks routed to an application (ANet One)
+// are left for it (ClaimRouted).
 func (s *Store) ClaimTask(thread string) (Task, bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Task{}, false, err
 	}
 	defer tx.Rollback()
-	q := `SELECT ` + taskCols + ` FROM task WHERE state='open'`
+	q := `SELECT ` + taskCols + ` FROM task WHERE state='open' AND route=''`
 	args := []any{}
 	if thread != "" {
 		q += ` AND thread=?`
@@ -1535,12 +1590,16 @@ func (s *Store) Prune(r Retention) (Pruned, error) {
 		// Sessions not updated within the retention, with their transcript
 		// index, unless a turn of theirs is still open.
 		old := `SELECT id FROM session WHERE updated < ? AND id NOT IN (SELECT session FROM task WHERE session<>'' AND state IN ('open','claimed'))`
-		for _, t := range []string{"tx_part", "tx_entry", "tx_key"} {
+		for _, t := range []string{"tx_part", "tx_entry", "tx_key", "tx_removed"} {
 			if err := exec(&kv, `DELETE FROM `+t+` WHERE session IN (`+old+`)`, r.ContentBefore); err != nil {
 				return p, err
 			}
 		}
 		if err := exec(&p.Sessions, `DELETE FROM session WHERE id IN (`+old+`)`, r.ContentBefore); err != nil {
+			return p, err
+		}
+		// Delegations that ended before the retention.
+		if err := exec(&kv, `DELETE FROM delegation WHERE state NOT IN ('sent','accepted') AND updated < ?`, r.ContentBefore); err != nil {
 			return p, err
 		}
 	}

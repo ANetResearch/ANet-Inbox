@@ -92,6 +92,12 @@ func (c *Core) Turn(tr Turn) (TurnResult, error) {
 	}
 	ref := hashRef(tr.Source, tr.SourceRef)
 	key := c.touchSession(tr, ref)
+	// 1.3: the session changed; what the agent wrote is indexed now, so
+	// that a device's waiting read learns of it.
+	if tr.Event != "deliver" || tr.Activity != "" {
+		defer c.sessionChanged(key)
+	}
+	defer c.indexSoon(key)
 	open, ok, err := c.st.AgentTask(tr.Source, ref)
 	if err != nil {
 		return TurnResult{}, err

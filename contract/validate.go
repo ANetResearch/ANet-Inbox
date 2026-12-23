@@ -87,6 +87,11 @@ func Validate(m *Message) error {
 	if m.Pri != nil && (*m.Pri < PriSilent || *m.Pri > PriUrgent) {
 		return bad("bad_pri", "pri must be 0, 1 or 2")
 	}
+	if m.Task != nil {
+		if err := validTask13(m.Task); err != nil {
+			return err
+		}
+	}
 	switch m.Kind {
 	case KindVoice:
 		if m.Voice != nil && (m.Voice.MS < 0 || m.Voice.Rate < 0) {
@@ -97,14 +102,19 @@ func Validate(m *Message) error {
 			if m.Task.Trust != nil && (*m.Task.Trust < 0 || *m.Task.Trust > 3) {
 				return bad("bad_task", "trust must be 0–3")
 			}
-			if m.Task.Op != "" && m.Task.Op != "cancel" {
+			switch m.Task.Op {
+			case "", OpCancel, OpNew, OpDelegate:
+			default:
 				return bad("bad_task", "unknown task operation %q", m.Task.Op)
 			}
-			if m.Task.Op == "cancel" && m.ReplyTo == "" {
+			if m.Task.Op == OpCancel && m.ReplyTo == "" {
 				return bad("bad_task", "cancel needs reply_to")
 			}
+			if m.Task.Op == OpDelegate && strings.TrimSpace(m.Task.Brief) == "" {
+				return bad("bad_task", "a delegation needs a brief")
+			}
 		}
-		if (m.Task == nil || m.Task.Op == "") && m.Text == "" {
+		if (m.Task == nil || m.Task.Op == "" || m.Task.Op == OpNew) && m.Text == "" {
 			return bad("bad_text", "a task needs text")
 		}
 	case KindAnswer:

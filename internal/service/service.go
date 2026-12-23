@@ -87,7 +87,7 @@ func Handler(c *core.Core, token func() string) http.Handler {
 			refuse(w, http.StatusBadRequest, "bad_args")
 			return
 		}
-		out, err := c.Query(r.Header.Get("X-ANet-Caller"), q)
+		out, err := c.QueryCtx(r.Context(), r.Header.Get("X-ANet-Caller"), q)
 		if err != nil {
 			refuse(w, http.StatusForbidden, code(err))
 			return

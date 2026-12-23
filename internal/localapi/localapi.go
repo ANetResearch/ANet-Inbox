@@ -310,7 +310,7 @@ func Handler(c *core.Core) http.Handler {
 		if !decode(w, r, &q) {
 			return
 		}
-		out, err := c.LocalQuery(q)
+		out, err := c.LocalQueryCtx(r.Context(), q)
 		if err != nil {
 			fail(w, err)
 			return
@@ -337,6 +337,8 @@ func Handler(c *core.Core) http.Handler {
 	upstreamRoutes(mux, c)
 	agentRoutes(mux, c)
 	ownerRoutes(mux, c)
+	oneRoutes(mux, c)
+	computerRoutes(mux, c)
 	return mux
 }
 

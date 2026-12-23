@@ -67,6 +67,8 @@ func (t Texts) ResultLabel(state string) string {
 //   - the task object only to receivers with task, and its session fields
 //     of 1.2 (session, turn, prompt, origin) only to receivers of 1.2 with
 //     session; a card never receives a prompt;
+//   - the subtask fields of 1.3 (parent, ref, parent_title) only to
+//     receivers of 1.3 with subtasks;
 //   - the answer scope session only to receivers of 1.2 with session;
 //   - plain text for cards.
 func Shape(m Message, r Receiver, tx Texts) (Message, bool) {
@@ -125,6 +127,10 @@ func Shape(m Message, r Receiver, tx Texts) (Message, bool) {
 		if r.Kind == DeviceCard {
 			t.Prompt = ""
 		}
+		if !subtasks(r) {
+			t.Parent, t.Ref, t.ParentTitle = "", "", ""
+		}
+		t.Project, t.Role, t.Brief, t.Notify = "", "", "", nil // parameters of a task sent to an Inbox, not a description
 		out.Task = &t
 	}
 	if r.Kind == DeviceCard && (out.Kind == KindResult || out.Kind == KindNotice || out.Kind == KindText) {

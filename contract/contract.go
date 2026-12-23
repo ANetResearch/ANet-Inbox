@@ -1,4 +1,4 @@
-// Package contract defines ANet Inbox contract 1.2.
+// Package contract defines ANet Inbox contract 1.3.
 //
 // The contract is the set of capability calls that ANet Card, ANetHi, the
 // desktop applications and every ANet Inbox node exchange through the anet
@@ -29,12 +29,21 @@
 // (Message.Resume). A receiver gets them only when it declared contract
 // 1.2 and the features session, transcript and resume (see Shape); what a
 // receiver of 1.0 or 1.1 gets is unchanged.
+//
+// Version 1.3 adds, again only as optional fields and operations, live
+// transcripts (a cursor of epoch and revision, and waiting reads), the
+// presence of a device, subtasks (the task object's parent and ref, the
+// children of a session), starting a task in a project from a device
+// (task.op "new", the query projects), and delegation between the owner's
+// own computers (task.op "delegate"). The features live, presence,
+// subtasks, start and delegate declare them (see live.go); a receiver of
+// 1.0 to 1.2 gets what it got before.
 package contract
 
 import "fmt"
 
 // Version is the version of the contract this package implements.
-const Version = "1.2"
+const Version = "1.3"
 
 // Capabilities.
 const (
@@ -91,11 +100,18 @@ const (
 	FeatSession    = "session"    // reads the session fields of the task object; may call sessions and session
 	FeatTranscript = "transcript" // may call transcript and entry
 	FeatResume     = "resume"     // may send a text that resumes an ended session
+
+	// Contract 1.3.
+	FeatLive     = "live"     // reads transcripts and sessions with a cursor (since) and waiting reads (wait_s)
+	FeatPresence = "presence" // reports with the query presence whether it is visible and what it shows
+	FeatSubtasks = "subtasks" // reads parent and ref of the task object and the children of a session
+	FeatStart    = "start"    // starts tasks in a project (task.op "new") and reads the query projects
+	FeatDelegate = "delegate" // an Inbox that delegates subtasks to, and accepts them from, the owner's other computers
 )
 
 // DeviceFeatures are the features a device may declare.
 var DeviceFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatContext, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
-	FeatQuiet, FeatQuestionVoice, FeatSession, FeatTranscript, FeatResume}
+	FeatQuiet, FeatQuestionVoice, FeatSession, FeatTranscript, FeatResume, FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate}
 
 // Device kinds.
 const (
@@ -151,7 +167,7 @@ type Voice struct {
 type Task struct {
 	Trust *int     `json:"trust,omitempty"` // 0–3, the ANetHi trust levels T0–T3
 	Due   int64    `json:"due,omitempty"`   // Unix seconds, 0 for none
-	Op    string   `json:"op,omitempty"`    // "cancel"
+	Op    string   `json:"op,omitempty"`    // "cancel"; 1.3: "new", "delegate"
 	Ctx   []string `json:"ctx,omitempty"`   // context references (ANetHi)
 
 	Title   string `json:"title,omitempty"`   // at most MaxTitleBytes
@@ -166,7 +182,25 @@ type Task struct {
 	Turn    int    `json:"turn,omitempty"`    // the turn's ordinal in its session, from 1
 	Prompt  string `json:"prompt,omitempty"`  // the turn's prompt, masked, at most MaxPromptBytes
 	Origin  string `json:"origin,omitempty"`  // owner or system
+
+	// Contract 1.3: subtasks, for receivers with the feature subtasks.
+	Parent      string `json:"parent,omitempty"`       // the task this one is a subtask of
+	Ref         string `json:"ref,omitempty"`          // the global reference of the task's session: "<computer AID>/<session key>"
+	ParentTitle string `json:"parent_title,omitempty"` // the parent task's title (also of a task delegated from another computer)
+
+	// Contract 1.3: the parameters of task.op "new" and "delegate".
+	Project string `json:"project,omitempty"` // a project the query projects lists; "" for the folder ANet Tasks
+	Role    string `json:"role,omitempty"`    // the agent role, as ANet One names it
+	Brief   string `json:"brief,omitempty"`   // delegate: the hand-over briefing, at most MaxBriefBytes
+	Notify  *bool  `json:"notify,omitempty"`  // delegate: the delegating agent wants the result (default true)
 }
+
+// Task operations (task.op).
+const (
+	OpCancel   = "cancel"
+	OpNew      = "new"      // 1.3: start a task in a project
+	OpDelegate = "delegate" // 1.3: a subtask from an agent on another of the owner's computers
+)
 
 // Origins of a turn (task.origin).
 const (
@@ -403,6 +437,14 @@ const (
 	ReasonTranscriptOff  = "transcript_off"  // the switch transcripts is off for the caller
 	ReasonTranscriptGone = "transcript_gone" // the agent's transcript file no longer exists
 	ReasonSessionsOff    = "sessions_off"    // the switch sessions is off for the caller
+
+	// Contract 1.3.
+	ReasonUnknownProject = "unknown_project" // task.op "new" or "delegate" names a project this computer does not list
+	ReasonUnknownRole    = "unknown_role"    // the role is not one ANet One lists
+	ReasonDelegationOff  = "delegation_off"  // the switch "accept work from agents on" is off for the delegating computer
+	ReasonOneHop         = "one_hop"         // a delegated task cannot delegate again
+	ReasonTooMany        = "too_many"        // the delegating computer has too many open subtasks here
+	ReasonWaitLimit      = "wait_limit"      // the device already holds four waiting reads
 )
 
 // PairDevice is one device that joins the owner's device group.
@@ -439,12 +481,12 @@ type PairInbox struct {
 
 // InboxFeatures are the features an Inbox node implements.
 var InboxFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
-	FeatSession, FeatTranscript, FeatResume}
+	FeatSession, FeatTranscript, FeatResume, FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate}
 
 // Query is the argument object of inbox.query/1. Op selects the operation;
 // the other fields belong to the operations that name them.
 type Query struct {
-	Op     string `json:"op"`               // agents, pending, messages, get, devices; 1.1: tasks, task, sync, hello; 1.2: sessions, session, transcript, entry
+	Op     string `json:"op"`               // agents, pending, messages, get, devices; 1.1: tasks, task, sync, hello; 1.2: sessions, session, transcript, entry; 1.3: presence, projects
 	Thread string `json:"thread,omitempty"` // messages
 	Before int64  `json:"before,omitempty"` // messages: received before this time (0: the newest); session: turns below this number; transcript: entries below this seq
 	Limit  int    `json:"limit,omitempty"`  // messages, tasks, sessions, session: at most 50; transcript: at most 100
@@ -452,11 +494,22 @@ type Query struct {
 
 	State string `json:"state,omitempty"` // tasks: open (default), ended, all; sessions: open, recent (default), all
 	Since int64  `json:"since,omitempty"` // tasks, sessions: updated at or after (Unix seconds); sync: the cursor of the previous answer
+	// Cursor is the 1.3 form of since, an object: transcript, session and
+	// sessions answer what changed after it (see live.go). On the wire
+	// both are the field since.
+	Cursor *Cursor `json:"-"`
 
 	// Contract 1.2.
 	Session string `json:"session,omitempty"` // transcript, entry: the session key
 	After   int64  `json:"after,omitempty"`   // transcript: entries above this seq (exclusive; not with before)
 	Seq     int64  `json:"seq,omitempty"`     // entry: the entry
+
+	// Contract 1.3.
+	WaitS   int    `json:"wait_s,omitempty"`  // transcript, session, sessions with a cursor: wait up to this many seconds (at most MaxWaitS) for a change
+	Roots   bool   `json:"roots,omitempty"`   // sessions: only sessions that are not subtasks
+	Visible *bool  `json:"visible,omitempty"` // presence: the application is on screen
+	Focus   string `json:"focus,omitempty"`   // presence: the task or session it shows ("" for a list)
+	At      int64  `json:"at,omitempty"`      // presence: the device's time of the report
 
 	// hello: what the caller (or, for a registrar, a device it registered)
 	// declares. Features replace the declared set; the highest risk can

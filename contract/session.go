@@ -62,6 +62,13 @@ type SessionInfo struct {
 	Last       LastInfo `json:"last"`
 	Transcript bool     `json:"transcript"` // the caller may call transcript for it now
 	Resumable  bool     `json:"resumable"`  // the caller may resume it now
+
+	// Contract 1.3, for receivers with the feature subtasks.
+	Parent   string    `json:"parent,omitempty"`   // the session this one is a subtask of
+	Ref      string    `json:"ref,omitempty"`      // the global reference "<computer AID>/<session key>"
+	Children *Children `json:"children,omitempty"` // its subtasks, when it has any
+	// Contract 1.3, for receivers with the feature live.
+	Rev int64 `json:"rev,omitempty"` // the session's revision
 }
 
 // LastInfo is the latest of a session: the prompt and the reply of its
@@ -78,6 +85,10 @@ type LastInfo struct {
 type SessionsReply struct {
 	Sessions []SessionInfo `json:"sessions"`
 	More     bool          `json:"more"`
+
+	// Contract 1.3 (feature live): the cursor of the list of sessions.
+	Epoch string `json:"epoch,omitempty"`
+	Rev   int64  `json:"rev,omitempty"`
 }
 
 // TurnInfo is a turn of a session.
@@ -109,6 +120,10 @@ type SessionReply struct {
 	Session SessionInfo `json:"session"`
 	Turns   []TurnInfo  `json:"turns"`
 	More    bool        `json:"more"`
+
+	// Contract 1.3 (feature live): the session's cursor.
+	Epoch string `json:"epoch,omitempty"`
+	Rev   int64  `json:"rev,omitempty"`
 }
 
 // Entry is one entry of a compact transcript.
@@ -134,11 +149,25 @@ type ToolRef struct {
 // TranscriptReply answers the query transcript: entries oldest first, the
 // seq bounds of the page, and whether entries exist beyond it (older ones
 // for a page read backwards, newer ones for a page read with after).
+//
+// In 1.3 (feature live) the answer also carries the transcript's cursor
+// (epoch, rev). A query with since answers the entries added or changed
+// after the cursor, ordered by seq, and the seqs of entries removed since
+// (removed); more says that further changes follow (ask again with the
+// answer's cursor). Reset says that the cursor could not be followed (a
+// different epoch, or a revision older than the Inbox keeps): the entries
+// are the newest page, and the device replaces what it holds.
 type TranscriptReply struct {
 	Entries []Entry `json:"entries"`
 	First   int64   `json:"first"`
 	Last    int64   `json:"last"`
 	More    bool    `json:"more"`
+
+	// Contract 1.3 (feature live).
+	Epoch   string  `json:"epoch,omitempty"`
+	Rev     int64   `json:"rev,omitempty"`
+	Removed []int64 `json:"removed,omitempty"`
+	Reset   bool    `json:"reset,omitempty"`
 }
 
 // EntryDetail answers the query entry: the entry with the full input of a
@@ -186,11 +215,14 @@ func Agreed(device, inbox string) string {
 
 // Honoured reports whether a feature a device declared counts at the
 // device's contract version: the features of 1.2 (session, transcript,
-// resume) count only for a device of 1.2 or later.
+// resume) count only for a device of 1.2 or later, those of 1.3 (live,
+// presence, subtasks, start, delegate) only for a device of 1.3 or later.
 func Honoured(version, feature string) bool {
 	switch feature {
 	case FeatSession, FeatTranscript, FeatResume:
 		return AtLeast(version, "1.2")
+	case FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate:
+		return AtLeast(version, "1.3")
 	}
 	return true
 }

@@ -28,8 +28,10 @@ import (
 // answer that allows high risk or for longer than once.
 
 // MemberFeatures are the features this Inbox declares when it joins an
-// upstream's group as a desktop of contract 1.1.
-var MemberFeatures = []string{contract.FeatAsk, contract.FeatResult, contract.FeatStatus, contract.FeatTask, contract.FeatQuestion, contract.FeatMulti}
+// upstream's group as a desktop: those of 1.1, and delegate (1.3), as this
+// Inbox takes subtasks from the agents of the upstream's computer when the
+// owner allows it. An upstream older than 1.3 drops delegate as unknown.
+var MemberFeatures = []string{contract.FeatAsk, contract.FeatResult, contract.FeatStatus, contract.FeatTask, contract.FeatQuestion, contract.FeatMulti, contract.FeatDelegate}
 
 // AddUpstream records an Inbox whose device group this machine joined
 // (peer: an Inbox of another person, through a collaborator grant), and
@@ -221,8 +223,28 @@ func (c *Core) fromUpstream(u store.Upstream, m contract.Message) (contract.Ack,
 			return ack, err
 		}
 		c.mirror(u, m)
+	case contract.KindTask:
+		// 1.3: the agents of the upstream give this computer a subtask, or
+		// cancel one they gave; anything else is not for a member device.
+		switch {
+		case u.Peer || m.Task == nil || m.Task.Op == contract.OpNew:
+			// Work is started from the owner's devices, and delegated by
+			// the owner's own computers.
+			ack.Task, ack.Reason = "refused", contract.ReasonNotOwner
+		case m.Task.Op == contract.OpDelegate:
+			ack = c.acceptDelegate(u.AID, u.Name, m)
+		case m.Task.Op == contract.OpCancel:
+			ack.Task, ack.Reason = "refused", contract.ReasonUnknown
+			if t, ok, _ := c.st.Task(m.ReplyTo); ok && t.Source == sourceDelegate && t.From == u.AID && c.CancelTask(t.ID, u.Name) == nil {
+				ack.Task, ack.Reason = "cancelled", ""
+			}
+		}
+		return ack, nil
 	default:
-		// read, answer and task are not for a member device.
+		// read and answer are not for a member device.
+	}
+	if !u.Peer && (m.Kind == contract.KindStatus || m.Kind == contract.KindResult) {
+		c.delegationProgress(u.AID, m)
 	}
 	c.bumpPanel()
 	return ack, nil
@@ -590,7 +612,7 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 // an upstream: those that read. hello and sync concern this machine's own
 // membership and are made by the Inbox itself (HelloUpstream; the
 // upstream calls this machine with its messages).
-var ProxyOps = []string{"tasks", "task", "pending", "agents", "messages", "get", "devices", "sessions", "session", "transcript", "entry"}
+var ProxyOps = []string{"tasks", "task", "pending", "agents", "messages", "get", "devices", "sessions", "session", "transcript", "entry", "projects"}
 
 // QueryUpstream asks an Inbox whose device group this machine belongs to
 // (inbox.query/1), for a desktop application that shows that Inbox's

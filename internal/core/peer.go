@@ -345,6 +345,11 @@ func (c *Core) peerLabel(label string) string {
 // text to a task, or a task for a thread, each within the grants in force.
 // Anything else is a person-to-person message, as from a friend.
 func (c *Core) fromPeer(caller string, p peerAccess, m contract.Message, files []IncomingFile) (contract.Ack, error) {
+	if m.Kind == contract.KindTask && m.Task != nil && (m.Task.Op == contract.OpNew || m.Task.Op == contract.OpDelegate) {
+		// Starting work in a project and delegating are for the owner's
+		// own devices and computers (1.3).
+		return contract.Ack{ID: m.ID, State: "delivered", Task: "refused", Reason: contract.ReasonNotOwner}, nil
+	}
 	switch m.Kind {
 	case contract.KindAnswer, contract.KindTask:
 	case contract.KindText, contract.KindVoice, contract.KindQuick:

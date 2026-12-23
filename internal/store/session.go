@@ -43,17 +43,32 @@ type Session struct {
 	TxSeq  int64  `json:"-"`
 	TxTurn int    `json:"-"`
 	TxFile string `json:"-"`
+
+	// Contract 1.3: the cursor, the parent session, the label shown
+	// instead of the working directory's name, whether the session runs a
+	// task delegated from another computer, the publisher's epoch of a
+	// published transcript (ANet One), and the state the publisher reports.
+	Epoch     string `json:"-"`
+	Rev       int64  `json:"-"`
+	RevFloor  int64  `json:"-"` // removals at or below this revision are no longer known
+	Parent    string `json:"-"`
+	Label     string `json:"-"`
+	Delegated bool   `json:"-"`
+	PubEpoch  string `json:"-"`
+	State     string `json:"-"`
 }
 
 const sessionCols = `id, source, source_ref, agent_ref, app, thread, agent, cwd, title, summary, transcript,
-	started, updated, seen, ended, turns, last_task, activity, activity_at, headless, tx_off, tx_seq, tx_turn, tx_file`
+	started, updated, seen, ended, turns, last_task, activity, activity_at, headless, tx_off, tx_seq, tx_turn, tx_file,
+	epoch, rev, rev_floor, parent, label, delegated, pub_epoch, state`
 
 func scanSession(r scanner) (Session, error) {
 	var x Session
-	var headless int
+	var headless, delegated int
 	err := r.Scan(&x.ID, &x.Source, &x.SourceRef, &x.AgentRef, &x.App, &x.Thread, &x.Agent, &x.Cwd, &x.Title, &x.Summary, &x.Transcript,
-		&x.Started, &x.Updated, &x.Seen, &x.Ended, &x.Turns, &x.LastTask, &x.Activity, &x.ActivityAt, &headless, &x.TxOff, &x.TxSeq, &x.TxTurn, &x.TxFile)
-	x.Headless = headless != 0
+		&x.Started, &x.Updated, &x.Seen, &x.Ended, &x.Turns, &x.LastTask, &x.Activity, &x.ActivityAt, &headless, &x.TxOff, &x.TxSeq, &x.TxTurn, &x.TxFile,
+		&x.Epoch, &x.Rev, &x.RevFloor, &x.Parent, &x.Label, &delegated, &x.PubEpoch, &x.State)
+	x.Headless, x.Delegated = headless != 0, delegated != 0
 	return x, err
 }
 
@@ -123,6 +138,7 @@ type SessionFilter struct {
 	// Recent is the start of "recent".
 	Recent int64
 	Limit  int
+	Roots  bool // only sessions without a parent (1.3)
 }
 
 // Sessions returns sessions, the most recently updated first, and whether
@@ -130,6 +146,9 @@ type SessionFilter struct {
 func (s *Store) Sessions(f SessionFilter) ([]Session, bool, error) {
 	where := `updated >= ?`
 	args := []any{f.Since}
+	if f.Roots {
+		where += ` AND parent=''`
+	}
 	switch f.State {
 	case "open":
 		where += ` AND (id IN (SELECT session FROM task WHERE session<>'' AND state IN ('open','claimed'))
@@ -261,6 +280,13 @@ type IndexEntry struct {
 	Sub   bool
 	State string
 	Parts []IndexPart
+
+	// Contract 1.3: the revision of the entry's latest change, and for an
+	// entry a publisher stored (ANet One) its compact entry and detail as
+	// JSON.
+	Rev    int64
+	Body   string
+	Detail string
 }
 
 // IndexPart is where part of an entry is in the transcript file: the
@@ -277,6 +303,15 @@ type IndexPart struct {
 type Index struct {
 	tx      *sql.Tx
 	session string
+	rev     int64  // the session's revision, raised by every change
+	epoch   string // set when the index is read again from the start
+}
+
+// touch stamps a change of an entry with the next revision.
+func (ix *Index) touch(seq int64) error {
+	ix.rev++
+	_, err := ix.tx.Exec(`UPDATE tx_entry SET rev=? WHERE session=? AND seq=?`, ix.rev, ix.session, seq)
+	return err
 }
 
 // Key returns the entry a key names (a record, a message or a tool call of
@@ -299,19 +334,29 @@ func (ix *Index) PutKey(key string, seq int64) error {
 func (ix *Index) AddEntry(e IndexEntry) error {
 	_, err := ix.tx.Exec(`INSERT OR IGNORE INTO tx_entry (session, seq, role, turn, sub, state) VALUES (?,?,?,?,?,?)`,
 		ix.session, e.Seq, e.Role, e.Turn, b2i(e.Sub), e.State)
-	return err
+	if err != nil {
+		return err
+	}
+	return ix.touch(e.Seq)
 }
 
-// AddPart records where part of an entry is.
+// AddPart records where part of an entry is: a new entry's first part, or
+// a change in place (more text of a reply, a tool call's result).
 func (ix *Index) AddPart(seq int64, p IndexPart) error {
 	_, err := ix.tx.Exec(`INSERT INTO tx_part (session, seq, part, off, len, blk) VALUES (?,?,?,?,?,?)`, ix.session, seq, p.Part, p.Off, p.Len, p.Blk)
-	return err
+	if err != nil {
+		return err
+	}
+	return ix.touch(seq)
 }
 
 // SetState records the state of a tool call.
 func (ix *Index) SetState(seq int64, state string) error {
 	_, err := ix.tx.Exec(`UPDATE tx_entry SET state=? WHERE session=? AND seq=?`, state, ix.session, seq)
-	return err
+	if err != nil {
+		return err
+	}
+	return ix.touch(seq)
 }
 
 // TurnOfPrompt returns the number of the session's turn that the agent's
@@ -341,8 +386,10 @@ func (ix *Index) SetSummary(summary string) error {
 
 // Reset drops where the entries are, before the file is read again from
 // its start; the entries and keys stay, so that a record keeps its number.
+// The transcript gets a new epoch: what a device holds is replaced.
 func (ix *Index) Reset() error {
 	_, err := ix.tx.Exec(`DELETE FROM tx_part WHERE session=?`, ix.session)
+	ix.epoch = NewEpoch()
 	return err
 }
 
@@ -356,24 +403,45 @@ type IndexState struct {
 
 // UpdateIndex runs fn on the transcript index of a session in one
 // transaction, from the state recorded, and records the state fn returns.
-func (s *Store) UpdateIndex(session string, fn func(ix *Index, st IndexState) (IndexState, error)) error {
+// It reports whether the transcript changed (its revision rose).
+func (s *Store) UpdateIndex(session string, fn func(ix *Index, st IndexState) (IndexState, error)) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	var st IndexState
-	if err := tx.QueryRow(`SELECT tx_off, tx_seq, tx_turn, tx_file FROM session WHERE id=?`, session).Scan(&st.Off, &st.Seq, &st.Turn, &st.File); err != nil {
-		return err
+	var rev int64
+	var epoch string
+	if err := tx.QueryRow(`SELECT tx_off, tx_seq, tx_turn, tx_file, rev, epoch FROM session WHERE id=?`, session).Scan(&st.Off, &st.Seq, &st.Turn, &st.File, &rev, &epoch); err != nil {
+		return false, err
 	}
-	next, err := fn(&Index{tx: tx, session: session}, st)
+	ix := &Index{tx: tx, session: session, rev: rev}
+	next, err := fn(ix, st)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := tx.Exec(`UPDATE session SET tx_off=?, tx_seq=?, tx_turn=?, tx_file=? WHERE id=?`, next.Off, next.Seq, next.Turn, next.File, session); err != nil {
-		return err
+	if ix.epoch != "" {
+		epoch = ix.epoch
+		// What a device holds of the old numbering is replaced: an older
+		// cursor is answered with reset.
+		if _, err := tx.Exec(`UPDATE session SET rev_floor=? WHERE id=?`, ix.rev, session); err != nil {
+			return false, err
+		}
 	}
-	return tx.Commit()
+	if epoch == "" {
+		epoch = NewEpoch()
+	}
+	if _, err := tx.Exec(`UPDATE session SET tx_off=?, tx_seq=?, tx_turn=?, tx_file=?, rev=?, epoch=? WHERE id=?`,
+		next.Off, next.Seq, next.Turn, next.File, ix.rev, epoch, session); err != nil {
+		return false, err
+	}
+	if ix.rev != rev {
+		if err := bumpList(tx); err != nil {
+			return false, err
+		}
+	}
+	return ix.rev != rev, tx.Commit()
 }
 
 // IndexEntries returns the entries of a session's index numbered within
@@ -387,24 +455,9 @@ func (s *Store) IndexEntries(session string, after, before int64, limit int, new
 	if newest {
 		order = "DESC"
 	}
-	rows, err := s.db.Query(`SELECT seq, role, turn, sub, state FROM tx_entry WHERE session=? AND seq>? AND seq<? ORDER BY seq `+order+` LIMIT ?`,
+	out, err := s.scanEntries(`SELECT `+entryCols+` FROM tx_entry WHERE session=? AND seq>? AND seq<? ORDER BY seq `+order+` LIMIT ?`,
 		session, after, before, limit)
 	if err != nil {
-		return nil, err
-	}
-	var out []IndexEntry
-	for rows.Next() {
-		var e IndexEntry
-		var sub int
-		if err := rows.Scan(&e.Seq, &e.Role, &e.Turn, &sub, &e.State); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		e.Sub = sub != 0
-		out = append(out, e)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if newest {
@@ -412,6 +465,33 @@ func (s *Store) IndexEntries(session string, after, before int64, limit int, new
 			out[i], out[j] = out[j], out[i]
 		}
 	}
+	return s.withParts(session, out)
+}
+
+const entryCols = `seq, role, turn, sub, state, rev, body, detail`
+
+// scanEntries reads index entries.
+func (s *Store) scanEntries(q string, args ...any) ([]IndexEntry, error) {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []IndexEntry
+	for rows.Next() {
+		var e IndexEntry
+		var sub int
+		if err := rows.Scan(&e.Seq, &e.Role, &e.Turn, &sub, &e.State, &e.Rev, &e.Body, &e.Detail); err != nil {
+			return nil, err
+		}
+		e.Sub = sub != 0
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// withParts adds to entries where their parts are in the transcript file.
+func (s *Store) withParts(session string, out []IndexEntry) ([]IndexEntry, error) {
 	if len(out) == 0 {
 		return out, nil
 	}

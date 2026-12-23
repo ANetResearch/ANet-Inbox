@@ -1,13 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ANetResearch/ANet-Inbox/contract/schema/session.schema.json",
-  "title": "ANet Inbox contract 1.2: the answers of the queries sessions, session, transcript and entry",
+  "title": "ANet Inbox contract 1.3: the answers of the queries sessions, session, transcript, entry and projects",
   "description": "Each answer is at most 256 KiB. Texts are masked by the Inbox's redaction rules when they are read. A receiver ignores fields it does not know and treats an unknown value of an enumerated field as absent.",
   "oneOf": [
     { "$ref": "#/$defs/sessions" },
     { "$ref": "#/$defs/session" },
     { "$ref": "#/$defs/transcript" },
-    { "$ref": "#/$defs/entryDetail" }
+    { "$ref": "#/$defs/entryDetail" },
+    { "$ref": "#/$defs/projects" }
   ],
   "$defs": {
     "sessionKey": { "type": "string", "pattern": "^s-[a-z2-7]{16}$" },
@@ -18,7 +19,26 @@
       "required": ["sessions", "more"],
       "properties": {
         "sessions": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/sessionInfo" } },
-        "more": { "type": "boolean" }
+        "more": { "type": "boolean" },
+        "epoch": { "type": "string", "description": "1.3, feature live: the cursor of the list of sessions." },
+        "rev": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "cursor": {
+      "type": "object",
+      "required": ["epoch", "rev"],
+      "properties": { "epoch": { "type": "string" }, "rev": { "type": "integer", "minimum": 0 } }
+    },
+    "children": {
+      "type": "object",
+      "description": "1.3, feature subtasks: the subtasks of a session by state, and their open requests.",
+      "required": ["working", "waiting", "done", "failed", "asks"],
+      "properties": {
+        "working": { "type": "integer", "minimum": 0 },
+        "waiting": { "type": "integer", "minimum": 0 },
+        "done": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "asks": { "type": "array", "items": { "$ref": "#/$defs/id" } }
       }
     },
     "sessionInfo": {
@@ -49,7 +69,11 @@
           }
         },
         "transcript": { "type": "boolean", "description": "The caller may call transcript for this session now." },
-        "resumable": { "type": "boolean", "description": "The caller may resume this session now." }
+        "resumable": { "type": "boolean", "description": "The caller may resume this session now." },
+        "parent": { "$ref": "#/$defs/sessionKey", "description": "1.3, feature subtasks: the session this one is a subtask of." },
+        "ref": { "type": "string", "description": "1.3, feature subtasks: <computer AID>/<session key>." },
+        "children": { "$ref": "#/$defs/children" },
+        "rev": { "type": "integer", "minimum": 0, "description": "1.3, feature live: the session's revision." }
       }
     },
     "session": {
@@ -59,7 +83,9 @@
       "properties": {
         "session": { "$ref": "#/$defs/sessionInfo" },
         "turns": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/turn" } },
-        "more": { "type": "boolean", "description": "Older turns exist." }
+        "more": { "type": "boolean", "description": "Older turns exist." },
+        "epoch": { "type": "string", "description": "1.3, feature live: the session's cursor." },
+        "rev": { "type": "integer", "minimum": 0 }
       }
     },
     "turn": {
@@ -88,13 +114,17 @@
     },
     "transcript": {
       "type": "object",
-      "description": "The answer of transcript: entries oldest first; first and last are the seq bounds of the page; more says that older entries exist (newest page, before) or newer ones (after).",
+      "description": "The answer of transcript: entries oldest first; first and last are the seq bounds of the page; more says that older entries exist (newest page, before) or newer ones (after). 1.3, feature live: epoch and rev are the transcript's cursor; with since, entries are those added or changed after it (by seq), removed the seqs removed since, more that further changes follow, and reset that the cursor could not be followed (the entries are then the newest page).",
       "required": ["entries", "first", "last", "more"],
       "properties": {
         "entries": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/entry" } },
         "first": { "type": "integer" },
         "last": { "type": "integer" },
-        "more": { "type": "boolean" }
+        "more": { "type": "boolean" },
+        "epoch": { "type": "string" },
+        "rev": { "type": "integer", "minimum": 0 },
+        "removed": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "reset": { "type": "boolean" }
       }
     },
     "entry": {
@@ -136,6 +166,31 @@
           }
         }
       ]
+    },
+    "projects": {
+      "type": "object",
+      "description": "1.3, feature start: the answer of projects: the projects a device may start work in (opened on this computer within 30 days, and the folder ANet Tasks), the roles a task may name, and the application that runs new tasks.",
+      "required": ["projects", "roles", "app"],
+      "properties": {
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$" },
+              "name": { "type": "string" },
+              "opened": { "type": "integer" },
+              "tasks": { "type": "boolean", "description": "The folder ANet Tasks." }
+            }
+          }
+        },
+        "roles": {
+          "type": "array",
+          "items": { "type": "object", "required": ["id", "name"], "properties": { "id": { "type": "string" }, "name": { "type": "string" } } }
+        },
+        "app": { "type": "string", "examples": ["anet-one", ""] }
+      }
     }
   }
 }

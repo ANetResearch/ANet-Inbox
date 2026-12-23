@@ -38,7 +38,7 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
-var version = "0.3.2"
+var version = "0.4.0"
 
 const usage = `anet-inbox: the layer between the owner's devices and the agents on this machine
 
@@ -97,6 +97,9 @@ Usage:
   anet-inbox upstreams task AID ID [--refresh]
                                    a mirrored task with its conversation
 
+  anet-inbox computers             list the owner's other computers and whether this one accepts work from their agents
+  anet-inbox computers accept NAME|AID on|off
+                                  accept subtasks from the agents on that computer, or stop (off by default)
   anet-inbox pair [--minutes N]    open a pairing window and show the pairing text
   anet-inbox devices               list the owner's devices
   anet-inbox devices add AID --kind card|phone|desktop [--name N] [--features ask,result]
@@ -156,6 +159,8 @@ func main() {
 		err = grantsCmd(lay, args)
 	case "upstreams":
 		err = upstreamsCmd(lay, args)
+	case "computers":
+		err = computersCmd(lay, args)
 	case "task":
 		err = taskCmd(lay, args)
 	case "messages":
@@ -1169,6 +1174,46 @@ func upstreamsCmd(lay paths.Layout, args []string) error {
 		}
 	default:
 		return errors.New("usage: anet-inbox upstreams [list|join|add|remove|hello|tasks|task]")
+	}
+	return nil
+}
+
+// ------------------------------------------------------------- computers
+
+// computersCmd lists the owner's other computers, and turns the switch
+// "accept work from agents on <computer>" on or off (contract 1.3).
+func computersCmd(lay paths.Layout, args []string) error {
+	cl := client(lay)
+	if len(args) == 0 || args[0] == "list" {
+		var r struct {
+			Computers []core.Computer `json:"computers"`
+		}
+		if err := cl.Do(ctx(), "GET", "/v1/computers", nil, &r); err != nil {
+			return err
+		}
+		for _, x := range r.Computers {
+			accept := "does not accept work"
+			if x.Accept {
+				accept = "accepts work"
+			}
+			fmt.Printf("%-24s %-8s %-20s %s\n", contract.Clip(x.Name, 24), x.Via, accept, x.AID)
+		}
+		if len(r.Computers) == 0 {
+			fmt.Println("No other computer of the owner is known here. Join one with: anet-inbox upstreams join TEXT")
+		}
+		return nil
+	}
+	if args[0] != "accept" || len(args) != 3 || (args[2] != "on" && args[2] != "off") {
+		return errors.New("usage: anet-inbox computers [list] | computers accept NAME|AID on|off")
+	}
+	var x core.Computer
+	if err := cl.Do(ctx(), "POST", "/v1/computers/accept", map[string]any{"computer": args[1], "accept": args[2] == "on"}, &x); err != nil {
+		return err
+	}
+	if x.Accept {
+		fmt.Printf("This computer accepts subtasks from the agents on %s.\n", x.Name)
+	} else {
+		fmt.Printf("This computer no longer accepts subtasks from the agents on %s.\n", x.Name)
 	}
 	return nil
 }

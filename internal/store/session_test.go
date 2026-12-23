@@ -144,7 +144,7 @@ func TestTranscriptIndexRows(t *testing.T) {
 	st := open(t)
 	id := "s-aaaaaaaaaaaaaaaa"
 	st.TouchSession(Session{ID: id, Source: "hook:claude", SourceRef: "h"})
-	err := st.UpdateIndex(id, func(ix *Index, s IndexState) (IndexState, error) {
+	_, err := st.UpdateIndex(id, func(ix *Index, s IndexState) (IndexState, error) {
 		if s.Off != 0 || s.Seq != 0 {
 			t.Fatalf("fresh state %+v", s)
 		}

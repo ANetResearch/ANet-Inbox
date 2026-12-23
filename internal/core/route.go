@@ -23,22 +23,36 @@ func (c *Core) Policy() routing.Policy {
 
 // PatchPolicy changes the routing policy with a JSON merge patch and
 // stores it. The change applies to the next message.
+// The copies of ANet One sessions are deleted when the change leaves no
+// device that may read transcripts.
 func (c *Core) PatchPolicy(patch []byte) (routing.Policy, error) {
-	c.polMu.Lock()
-	defer c.polMu.Unlock()
-	p, err := routing.Patch(c.pol, patch)
-	if err != nil {
-		return c.pol, fail("bad_policy", "%v", err)
+	p, err := func() (routing.Policy, error) {
+		c.polMu.Lock()
+		defer c.polMu.Unlock()
+		p, err := routing.Patch(c.pol, patch)
+		if err != nil {
+			return c.pol, fail("bad_policy", "%v", err)
+		}
+		return p, c.storePolicy(p, patch)
+	}()
+	if err == nil {
+		c.dropUnwanted()
 	}
-	return p, c.storePolicy(p, patch)
+	return p, err
 }
 
 // ResetPolicy restores the default routing policy.
 func (c *Core) ResetPolicy() (routing.Policy, error) {
-	c.polMu.Lock()
-	defer c.polMu.Unlock()
-	p := routing.Default()
-	return p, c.storePolicy(p, []byte(`{"reset":true}`))
+	p, err := func() (routing.Policy, error) {
+		c.polMu.Lock()
+		defer c.polMu.Unlock()
+		p := routing.Default()
+		return p, c.storePolicy(p, []byte(`{"reset":true}`))
+	}()
+	if err == nil {
+		c.dropUnwanted()
+	}
+	return p, err
 }
 
 func (c *Core) storePolicy(p routing.Policy, change []byte) error {
@@ -87,6 +101,12 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 	at := time.Unix(now(), 0).In(c.loc)
 	tx := contract.TextsFor(c.cfg.Lang)
 	urgent := urgentGate{c: c, thread: m.Thread}
+	// Presence (1.3) decides which device alerts for a notice, a text or a
+	// result; requests keep the rules of before.
+	showing, target := false, ""
+	if sp.ev.Class != "" && sp.ev.Class != routing.Decisions {
+		showing, target = c.presenceRoute(m)
+	}
 	n := 0
 	for _, d := range devs {
 		if d.Kind == contract.DeviceRegistrar || (sp.onlyTo != nil && !sp.onlyTo[d.AID]) || (sp.filter != nil && !sp.filter(d)) {
@@ -112,6 +132,10 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 		}
 		if sp.ev.Class != "" {
 			msg = applyRoute(msg, r, sp.ev, &urgent)
+			if (showing || (target != "" && d.AID != target)) && msg.Pri != nil {
+				silent := contract.PriSilent
+				msg.Pri, r.Wake = &silent, false
+			}
 			if d.Kind == contract.DeviceCard && msg.Task != nil && !pol.CardTitles(msg.Thread) {
 				t := *msg.Task
 				t.Title = msg.Agent
@@ -243,6 +267,11 @@ func (c *Core) taskObject(t store.Task) *contract.Task {
 		if o.Origin == contract.OriginOwner {
 			o.Prompt = t.Prompt
 		}
+	}
+	// 1.3: for receivers with the feature subtasks (contract.Shape).
+	o.Parent, o.Ref, o.ParentTitle = t.Parent, t.Ref, c.parentTitle(t)
+	if o.Ref == "" {
+		o.Ref = c.ref(t.Session)
 	}
 	return o
 }

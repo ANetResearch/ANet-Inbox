@@ -1,5 +1,5 @@
 ============================
-ANet Inbox 0.3 documentation
+ANet Inbox 0.4 documentation
 ============================
 
 ANet Inbox connects the agents that run on a computer (Claude Code, MCP

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -39,6 +40,12 @@ const maxQueryReply = 256 << 10
 
 // Query answers inbox.query/1 for a device of the owner.
 func (c *Core) Query(caller string, q QueryArgs) (any, error) {
+	return c.QueryCtx(context.Background(), caller, q)
+}
+
+// QueryCtx is Query for a call that ends with ctx: a waiting read (1.3)
+// ends with it.
+func (c *Core) QueryCtx(ctx context.Context, caller string, q QueryArgs) (any, error) {
 	d, owner, err := c.st.Device(caller)
 	if err != nil {
 		return nil, err
@@ -56,24 +63,28 @@ func (c *Core) Query(caller string, q QueryArgs) (any, error) {
 		return nil, fail(contract.ReasonNotOwner, "only the owner's devices may query")
 	}
 	c.st.TouchDevice(caller)
-	return c.ownerQuery(d, q)
+	return c.ownerQuery(ctx, d, q)
 }
 
 // ownerQuery answers a query of the owner's device d.
-func (c *Core) ownerQuery(d store.Device, q QueryArgs) (any, error) {
+func (c *Core) ownerQuery(ctx context.Context, d store.Device, q QueryArgs) (any, error) {
 	switch q.Op {
 	case "tasks":
-		return c.queryTasks(q)
+		return c.queryTasks(d, q)
 	case "task":
 		return c.queryTask(q.ID)
 	case "sync":
 		return c.sync(d, q.Since)
 	case "sessions":
-		return c.Sessions(d, q.State, q.Since, q.Limit)
+		return c.SessionsLive(ctx, d, q)
 	case "session":
-		return c.Session(d, q.ID, int(q.Before), q.Limit)
+		return c.SessionLive(ctx, d, q)
 	case "transcript":
-		return c.Transcript(d, q.Session, q.Before, q.After, q.Limit)
+		return c.TranscriptLive(ctx, d, q)
+	case "presence":
+		return c.Presence(d, q)
+	case "projects":
+		return c.Projects(d)
 	case "entry":
 		return c.Entry(d, q.Session, q.Seq)
 	case "agents":
@@ -197,7 +208,7 @@ func (c *Core) hello(caller store.Device, q contract.Query) (any, error) {
 	version := d.Contract
 	if q.Contract != "" {
 		if !contract.ValidToken(q.Contract, 8) || !strings.HasPrefix(q.Contract, "1.") {
-			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0, 1.1, 1.2)")
+			return nil, fail("bad_contract", "contract is a version of contract 1 (1.0 to 1.3)")
 		}
 		version = q.Contract
 	}
@@ -229,8 +240,7 @@ func (c *Core) hello(caller store.Device, q contract.Query) (any, error) {
 	}
 	c.st.Audit(d.AID, "device_hello", map[string]any{"contract": version, "features": features, "by": caller.AID})
 	d, _, _ = c.st.Device(d.AID)
-	return Hello{Inbox: InboxInfo{AID: c.self, Name: c.cfg.Name, Version: c.Version, Contract: contract.Version, Features: contract.InboxFeatures},
-		Device: d, Time: now()}, nil
+	return Hello{Inbox: c.inboxInfo(), Device: d, Time: now()}, nil
 }
 
 // TaskInfo is a task as the owner's devices see it.
@@ -253,6 +263,12 @@ type TaskInfo struct {
 	// session that wait for its next turn ("delivered when the session
 	// continues"); StartHeld starts them as a new task instead.
 	Held int `json:"held,omitempty"`
+
+	// Contract 1.3, for devices with the feature subtasks: the parent task,
+	// the global reference of the task's session, and the project.
+	Parent  string `json:"parent,omitempty"`
+	Ref     string `json:"ref,omitempty"`
+	Project string `json:"project,omitempty"`
 }
 
 func (c *Core) taskInfo(t store.Task) TaskInfo {
@@ -296,10 +312,20 @@ func (c *Core) Tasks(state string, since int64, limit int) ([]TaskInfo, error) {
 	return out, nil
 }
 
-func (c *Core) queryTasks(q contract.Query) (any, error) {
+func (c *Core) queryTasks(d store.Device, q contract.Query) (any, error) {
 	ts, err := c.Tasks(q.State, q.Since, q.Limit)
 	if err != nil {
 		return nil, err
+	}
+	if has13(d, contract.FeatSubtasks) {
+		for i := range ts {
+			if t, ok, _ := c.st.Task(ts[i].ID); ok {
+				ts[i].Parent, ts[i].Ref, ts[i].Project = t.Parent, t.Ref, t.Project
+				if ts[i].Ref == "" {
+					ts[i].Ref = c.ref(t.Session)
+				}
+			}
+		}
 	}
 	return map[string]any{"tasks": ts}, nil
 }
