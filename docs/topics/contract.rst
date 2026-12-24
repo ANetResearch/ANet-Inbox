@@ -663,8 +663,9 @@ at most 4 KiB::
      - The Inbox
    * - 202 ``{"ok":true}``
      - The ring is sent; the phone's state is ``armed``.
-   * - 400 ``{"reason": "bad_body" | "bad_token" | "bad_ring_body" | "bad_collapse"}``
-     - Drops the ring; state ``error``.
+   * - 400 ``{"reason": "bad_body" | "bad_token" | "bad_ring_body" | "bad_collapse" | "apns_refused"}``
+     - Drops the ring; state ``error``. ``apns_refused``: Apple refused the
+       push for good, so trying again cannot help.
    * - 404 ``{"reason":"unknown_ring"}``
      - Drops the ring and the phone's other rings waiting to go; state
        ``unknown_ring`` until the phone declares again.
@@ -673,7 +674,8 @@ at most 4 KiB::
        phone is not rung for an hour.
    * - 429 ``{"reason":"rate_limited"}`` with ``Retry-After``
      - Tries again after ``Retry-After`` within the ring's deadline.
-   * - 5xx, a network failure, a timeout
+   * - 5xx (502 ``{"reason":"apns_failed"}``: Apple could not take the push
+       for now), a network failure, a timeout
      - Tries again after 2 s, 8 s, 30 s, 2 min, then every 5 min, until the
        deadline.
 

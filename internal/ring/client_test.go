@@ -66,6 +66,9 @@ func TestPostOutcomes(t *testing.T) {
 		{"rate limited", 429, "application/json", `{"reason":"rate_limited"}`, map[string]string{"Retry-After": "12"}, RateLimited, "rate_limited", 12 * time.Second},
 		{"rate limited without a time", 429, "application/json", `{"reason":"rate_limited"}`, nil, RateLimited, "rate_limited", 0},
 		{"server error", 503, "text/plain", `busy`, nil, Retry, "", 0},
+		// anet-push 0.3.0 answers with a description beside the reason.
+		{"APNs refused", 400, "application/json", `{"error":"APNs refused the push; trying again cannot help","reason":"apns_refused"}`, nil, Refused, "apns_refused", 0},
+		{"APNs failed", 502, "application/json", `{"error":"APNs did not take the push; try again","reason":"apns_failed"}`, nil, Retry, "apns_failed", 0},
 		{"forbidden", 403, "text/plain", `no`, nil, Refused, "", 0},
 	}
 	for _, tc := range cases {

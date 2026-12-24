@@ -107,11 +107,12 @@
     },
     "callReply": {
       "type": "object",
-      "description": "The relay's answer to a ring call. 202: ok. 400: bad_body, bad_token, bad_ring_body or bad_collapse. 404: unknown_ring. 429: rate_limited, with Retry-After. A 404 or 405 without a JSON reason comes from a relay that does not offer rings (state unsupported).",
+      "description": "The relay's answer to a ring call. 202: ok. 400: bad_body, bad_token, bad_ring_body, bad_collapse, or apns_refused (APNs refused the push for good). 404: unknown_ring. 429: rate_limited, with Retry-After. 502: apns_failed (APNs could not take the push for now; tried again like any 5xx). A 404 or 405 without a JSON reason comes from a relay that does not offer rings (state unsupported).",
       "additionalProperties": false,
       "properties": {
         "ok": { "const": true },
-        "reason": { "enum": ["bad_body", "bad_token", "bad_ring_body", "bad_collapse", "unknown_ring", "rate_limited"] }
+        "reason": { "enum": ["bad_body", "bad_token", "bad_ring_body", "bad_collapse", "unknown_ring", "rate_limited", "apns_refused", "apns_failed"] },
+        "error": { "type": "string", "description": "A description of the refusal for people; the Inbox does not read it." }
       }
     }
   }

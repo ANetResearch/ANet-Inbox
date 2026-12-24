@@ -115,10 +115,13 @@ const (
 	RingReasonBadCollapse = "bad_collapse"  // 400: collapse is not RingCollapseLen characters of base64url
 	RingReasonUnknown     = "unknown_ring"  // 404: no phone registered the token's hash
 	RingReasonRateLimited = "rate_limited"  // 429, with Retry-After
+	RingReasonAPNsRefused = "apns_refused"  // 400: APNs refused the push for good (anet-push 0.3.0); trying again cannot help
+	RingReasonAPNsFailed  = "apns_failed"   // 502: APNs could not take the push for now; tried again like any 5xx
 )
 
 // RingReasons are the reasons of a relay that refuses a ring call.
-var RingReasons = []string{RingReasonBadBody, RingReasonBadToken, RingReasonBadRingBody, RingReasonBadCollapse, RingReasonUnknown, RingReasonRateLimited}
+var RingReasons = []string{RingReasonBadBody, RingReasonBadToken, RingReasonBadRingBody, RingReasonBadCollapse, RingReasonUnknown, RingReasonRateLimited,
+	RingReasonAPNsRefused, RingReasonAPNsFailed}
 
 // RingDecl is the member ring of the query hello: a phone's declaration
 // that it accepts rings from this Inbox. Only the device itself declares
