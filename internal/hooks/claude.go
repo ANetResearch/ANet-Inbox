@@ -297,9 +297,11 @@ func (h handler) permission() {
 	req := h.baseAsk()
 	req.Text, req.Risk, req.Category, req.Reason, req.Detail = r.Summary, r.Risk, r.Category, r.Reason, detail
 	// The tool and, for Bash, the exact command: an answer may allow them
-	// for the rest of the session (scope session).
+	// for the rest of the session (scope session). The command of Bash and
+	// PowerShell also tells whether the request's text is the whole command
+	// (a ring may then offer Allow on the phone's banner).
 	req.Tool = in.ToolName
-	if in.ToolName == "Bash" {
+	if in.ToolName == "Bash" || in.ToolName == "PowerShell" {
 		var b struct {
 			Command string `json:"command"`
 		}
@@ -793,7 +795,7 @@ func (h handler) stopFailure() {
 	if d := strings.TrimSpace(h.in.ErrorDetails); d != "" {
 		text += " " + contract.Clip(d, 300)
 	}
-	h.turn(core.Turn{Event: "fail", Text: text}, 3*time.Second)
+	h.turn(core.Turn{Event: "fail", Text: text, IdleS: h.idleS()}, 3*time.Second)
 }
 
 // sessionEnd: SessionEnd. An open turn is cancelled and its requests

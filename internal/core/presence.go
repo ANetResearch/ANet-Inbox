@@ -23,6 +23,12 @@ import (
 //  3. with no device active, the routing policy decides as before (an
 //     alert, a wake of a phone that fetches).
 //
+// A phone that the Inbox rings (feature ring) counts as active for 75
+// seconds after its latest report instead of 180, since it reports every
+// 60 seconds while visible. A report that the application is not visible
+// ends the device's waiting reads, and a waiting read that ends after it
+// does not count as presence.
+//
 // Requests to the owner keep the rules of before (the away logic of
 // requests and the policy's quiet hours): they reach every device that can
 // answer them.
@@ -31,23 +37,53 @@ import (
 type presence struct {
 	visible bool
 	focus   string
-	at      int64 // the Inbox's time of the report
+	at      int64  // the Inbox's time of the report
+	hidden  uint64 // the order of the device's latest report of not being visible (0: none)
 }
 
+// nowSeq stands for a waiting read that starts as it reports.
+const nowSeq = ^uint64(0)
+
 // notePresence records a report of a device (aid; this Inbox's own AID
-// for the desktop on this computer). A waiting read reports the device
-// visible with what it reads, keeping a focus the device reported itself.
-func (c *Core) notePresence(aid string, visible bool, focus string, fromWait bool) {
+// for the desktop on this computer) and returns its place in the order of
+// reports. A waiting read reports the device visible with what it reads,
+// keeping a focus the device reported itself; since is the place of the
+// read's start, and the report is ignored when the device reported itself
+// not visible after the read began (a read that ends after the application
+// left the screen does not bring it back).
+func (c *Core) notePresence(aid string, visible bool, focus string, fromWait bool, since uint64) uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.presSeq++
+	seq := c.presSeq
 	p := c.presence[aid]
+	if fromWait && p.hidden != 0 && p.hidden > since {
+		return seq
+	}
 	if fromWait && p.visible && now()-p.at < contract.PresenceActiveS && p.focus != "" && p.focus != focus {
 		// The device shows another task than the one it reads.
 		p.at = now()
 		c.presence[aid] = p
-		return
+		return seq
 	}
-	c.presence[aid] = presence{visible: visible, focus: focus, at: now()}
+	hidden := p.hidden
+	if !fromWait && !visible {
+		hidden = seq
+	}
+	c.presence[aid] = presence{visible: visible, focus: focus, at: now(), hidden: hidden}
+	return seq
+}
+
+// stopWaits ends the waiting reads of a device at once (it reported that
+// it is not visible), so that they answer and free their slots.
+func (c *Core) stopWaits(aid string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, w := range c.waits[aid] {
+		close(w.stop)
+		delete(c.waits[aid], key)
+	}
+	delete(c.waits, aid)
 }
 
 // forgetPresence drops what a device reported (it left the group).
@@ -67,7 +103,10 @@ func (c *Core) Presence(d store.Device, q contract.Query) (contract.PresenceRepl
 		return contract.PresenceReply{}, fail("bad_query", "focus is a task or session id")
 	}
 	visible := q.Visible == nil || *q.Visible
-	c.notePresence(d.AID, visible, q.Focus, false)
+	c.notePresence(d.AID, visible, q.Focus, false, 0)
+	if !visible {
+		c.stopWaits(d.AID)
+	}
 	return contract.PresenceReply{OK: true, Time: now()}, nil
 }
 
@@ -81,14 +120,14 @@ func (c *Core) ReportDesktopPresence(visible bool, focus string) error {
 	if focus != "" && !contract.ValidToken(focus, contract.MaxIDLen) {
 		return fail("bad_focus", "focus is a task or session id")
 	}
-	c.notePresence(c.self, visible, focus, false)
+	c.notePresence(c.self, visible, focus, false, 0)
 	return nil
 }
 
 // presenceRoute is the presence rule for a message: showing when an
 // active device shows its task, else the AID of the device active most
 // recently ("" with none).
-func (c *Core) presenceRoute(m contract.Message) (showing bool, target string) {
+func (c *Core) presenceRoute(m contract.Message, armed map[string]store.Ring) (showing bool, target string) {
 	switch m.Kind {
 	case contract.KindNotice, contract.KindText, contract.KindResult:
 	default:
@@ -100,7 +139,11 @@ func (c *Core) presenceRoute(m contract.Message) (showing bool, target string) {
 	defer c.mu.Unlock()
 	var best int64
 	for aid, p := range c.presence {
-		if !p.visible || t-p.at >= contract.PresenceActiveS {
+		active := int64(contract.PresenceActiveS)
+		if _, ok := armed[aid]; ok {
+			active = ringArmedActiveS // an armed phone reports every 60 s while visible
+		}
+		if !p.visible || t-p.at >= active {
 			continue
 		}
 		if p.focus != "" && about[p.focus] {

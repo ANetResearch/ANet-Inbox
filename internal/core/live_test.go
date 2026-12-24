@@ -324,7 +324,7 @@ func TestPresenceRouting(t *testing.T) {
 		t.Fatalf("absent: %d %d", priOf(t, c, phone13AID, m), priOf(t, c, phoneAID, m))
 	}
 	// The phone shows the task: every copy arrives without an alert.
-	c.notePresence(phone13AID, true, task.ID, false)
+	c.notePresence(phone13AID, true, task.ID, false, 0)
 	m = say()
 	for _, aid := range []string{phone13AID, phoneAID, macAID} {
 		if p := priOf(t, c, aid, m); p != contract.PriSilent && p != -1 {
@@ -332,7 +332,7 @@ func TestPresenceRouting(t *testing.T) {
 		}
 	}
 	// The phone shows another task: it alerts, the others do not.
-	c.notePresence(phone13AID, true, other.ID, false)
+	c.notePresence(phone13AID, true, other.ID, false, 0)
 	m = say()
 	if priOf(t, c, phone13AID, m) != contract.PriNormal || priOf(t, c, phoneAID, m) != contract.PriSilent {
 		t.Fatalf("active elsewhere: %d %d", priOf(t, c, phone13AID, m), priOf(t, c, phoneAID, m))
@@ -357,7 +357,7 @@ func TestPresenceRouting(t *testing.T) {
 		t.Fatal("stale presence still counted")
 	}
 	// Requests keep the rules of before: urgent everywhere.
-	c.notePresence(phone13AID, true, task.ID, false)
+	c.notePresence(phone13AID, true, task.ID, false, 0)
 	a, err := c.CreateAsk(AskRequest{Text: "Deploy?", Risk: 1, TaskID: task.ID})
 	if err != nil {
 		t.Fatal(err)

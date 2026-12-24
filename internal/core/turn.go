@@ -225,10 +225,12 @@ func (c *Core) withdrawAsks(id string) {
 
 // attention tells the owner that the agent needs them at the computer: the
 // task shown waiting, or, without a task shown, an urgent notice while the
-// owner is away.
+// owner is away. Either rings the armed phones while the owner is away
+// (feature ring), at most once per task in ten minutes.
 func (c *Core) attention(t store.Task, open bool, tr Turn) {
 	if open && !t.Provisional {
 		c.TaskStatus(t.ID, contract.Status{State: "waiting", Ev: contract.EvWaiting})
+		c.ringAttention(t, tr)
 		return
 	}
 	if !c.ownerAway(tr.Headless, false, tr.IdleS) {
@@ -243,7 +245,11 @@ func (c *Core) attention(t store.Task, open bool, tr Turn) {
 	if agent == "" {
 		agent = c.agent("")
 	}
-	c.Notify(NoticeRequest{Title: agent, Text: text, Thread: tr.Thread, Agent: agent, Pri: &pri})
+	attn := &ringAttn{key: "thread:" + c.thread(tr.Thread)}
+	if open {
+		attn.key, attn.task = t.ID, t.ID // a provisional turn
+	}
+	c.Notify(NoticeRequest{Title: agent, Text: text, Thread: tr.Thread, Agent: agent, Pri: &pri, attn: attn})
 }
 
 // ownerAway decides whether the owner is away from this computer: a

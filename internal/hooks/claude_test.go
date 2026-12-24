@@ -443,3 +443,34 @@ func TestThreads(t *testing.T) {
 		}
 	}
 }
+
+// StopFailure reports the terminal's idle time: a failure while the owner
+// types reaches the phone without an alert, one while away alerts.
+func TestStopFailureReportsPresence(t *testing.T) {
+	c, lay := inbox(t)
+	failed := func(idle int) contract.Message {
+		t.Helper()
+		terminalIdle = func() *int { return &idle }
+		run(lay, "prompt", inPrompt("Release"))
+		tk, _, _ := c.OpenAgentTask("claude:anet-card")
+		// A milestone shows the turn.
+		run(lay, "todo", with(common("PostToolUse"), "tool_name", "TaskCreate", "tool_input", raw(`{"subject":"Tag","description":"tag it","activeForm":"Tagging"}`),
+			"tool_response", raw(`{"task":{"id":"1","subject":"Tag","description":"tag it"}}`), "tool_use_id", "toolu_f1"))
+		run(lay, "todo", with(common("PostToolUse"), "tool_name", "TaskUpdate", "tool_input", raw(`{"taskId":"1","status":"in_progress"}`),
+			"tool_response", raw(`{"success":true,"taskId":"1","updatedFields":["status"],"statusChange":{"from":"pending","to":"in_progress"}}`), "tool_use_id", "toolu_f2"))
+		run(lay, "stop-failure", with(common("StopFailure"), "error", "server_error"))
+		ds, _ := c.Store().DeliveriesTo(phoneAID)
+		var m contract.Message
+		json.Unmarshal(ds[len(ds)-1].Body, &m)
+		if m.Kind != contract.KindResult || m.ReplyTo != tk.ID || m.Result.State != "failed" {
+			t.Fatalf("copy %+v", m)
+		}
+		return m
+	}
+	if m := failed(4); m.Priority() != contract.PriSilent {
+		t.Fatalf("while typing: %d", m.Priority())
+	}
+	if m := failed(600); m.Priority() != contract.PriUrgent {
+		t.Fatalf("away: %d", m.Priority())
+	}
+}

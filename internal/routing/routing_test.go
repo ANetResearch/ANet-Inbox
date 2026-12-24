@@ -345,3 +345,25 @@ func TestPatchAndCheck(t *testing.T) {
 		t.Fatal("default agent rule")
 	}
 }
+
+func TestRingSwitches(t *testing.T) {
+	p := Default()
+	if !p.PhoneRing || p.RingHosts == nil || len(p.RingHosts) != 0 {
+		t.Fatalf("defaults %v %v", p.PhoneRing, p.RingHosts)
+	}
+	p2, err := Patch(p, []byte(`{"phone_ring": false, "ring_hosts": ["relay.example.net", "hub.example.org"]}`))
+	if err != nil || p2.PhoneRing || len(p2.RingHosts) != 2 {
+		t.Fatalf("patch %+v %v", p2.RingHosts, err)
+	}
+	p3, err := Patch(p2, []byte(`{"ring_hosts": null}`))
+	if err != nil || p3.RingHosts == nil || len(p3.RingHosts) != 0 {
+		t.Fatalf("reset %v %v", p3.RingHosts, err)
+	}
+	for _, bad := range []string{`{"ring_hosts": ["10.0.0.1"]}`, `{"ring_hosts": ["Hub.Example.org"]}`, `{"ring_hosts": ["hub.example.org:443"]}`,
+		`{"ring_hosts": [""]}`, `{"ring_hosts": ["a..b"]}`, `{"ring_hosts": ["x.123"]}`,
+		`{"ring_hosts": ["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]}`} {
+		if _, err := Patch(p, []byte(bad)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}

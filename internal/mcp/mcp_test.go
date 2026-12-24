@@ -25,6 +25,9 @@ const (
 	phoneAID = "bafyrei" + "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 )
 
+// hooksTerminalIdle is the production source of terminalIdle.
+var hooksTerminalIdle = terminalIdle
+
 type session struct {
 	t   *testing.T
 	in  *io.PipeWriter
@@ -142,5 +145,63 @@ func TestToolsAttachToTheSessionTurn(t *testing.T) {
 	s.tool("finish_task", map[string]any{"text": "Tagged v0.6.0."})
 	if got, _, _ := st.Task(turn.Task.ID); got.State != "done" {
 		t.Fatalf("finish %+v", got)
+	}
+}
+
+// finish_task reports the terminal's idle time, as ask does: a result of
+// a task finished while the owner types reaches the phone without an
+// alert (start_task attaches to the turn, so the Stop hook finds no turn
+// open afterwards).
+func TestFinishTaskReportsPresence(t *testing.T) {
+	dir, _ := os.MkdirTemp("", "aim")
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	lay := paths.Layout{Root: dir}
+	lay.Ensure()
+	st, err := store.Open(lay.DB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	c := core.New(st, node.New(filepath.Join(dir, "node")), lay, paths.Config{Name: "Studio", Lang: "en", Thread: "agent", AskTTL: 300, HeadlessTTL: 1800}, selfAID, t.Logf)
+	c.SetLocation(time.FixedZone("test", ((12-time.Now().UTC().Hour()+36)%24-12)*3600))
+	st.PutDevice(store.Device{AID: phoneAID, Kind: contract.DevicePhone, Name: "iPhone", Features: []string{"ask", "result", "status", "task", "question"},
+		Limits: contract.DefaultLimits(contract.DevicePhone), MaxRisk: 2, Contract: "1.1"})
+	ln, err := net.Listen("unix", lay.LocalSocket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: localapi.Handler(c)}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	t.Setenv("ANET_INBOX_THREAD", "claude:anet-card")
+	t.Setenv("ANET_INBOX_TASK", "")
+	t.Setenv("ANET_INBOX_HEADLESS", "")
+	idle := 5
+	terminalIdle = func() *int { return &idle }
+	t.Cleanup(func() { terminalIdle = hooksTerminalIdle })
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	go Serve(localapi.NewClient(lay.LocalSocket()), inR, outW, "test")
+	t.Cleanup(func() { inW.Close() })
+	s := &session{t: t, in: inW, out: bufio.NewReader(outR)}
+	s.call("initialize", map[string]any{"protocolVersion": "2025-11-25", "clientInfo": map[string]any{"name": "claude-code", "version": "2.1.339"}})
+	last := func() contract.Message {
+		ds, _ := st.DeliveriesTo(phoneAID)
+		var m contract.Message
+		json.Unmarshal(ds[len(ds)-1].Body, &m)
+		return m
+	}
+	for _, tc := range []struct {
+		idle  int
+		state string
+		pri   int
+	}{{5, "done", contract.PriSilent}, {5, "failed", contract.PriSilent}, {600, "done", contract.PriNormal}, {600, "failed", contract.PriUrgent}} {
+		idle = tc.idle
+		s.tool("start_task", map[string]any{"title": "Release " + tc.state})
+		s.tool("finish_task", map[string]any{"text": "Finished.", "state": tc.state})
+		if m := last(); m.Kind != contract.KindResult || m.Result.State != tc.state || m.Priority() != tc.pri {
+			t.Fatalf("idle %d %s: %+v", tc.idle, tc.state, m)
+		}
 	}
 }

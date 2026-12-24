@@ -544,3 +544,66 @@ func TestDeclare(t *testing.T) {
 		t.Fatal("declared an unknown device")
 	}
 }
+
+func TestRingStore(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "inbox.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const a, b = "bafyrei-phone-a", "bafyrei-phone-b"
+	if err := st.PutRing(Ring{Device: a, Secret: [32]byte{1}, URL: "https://h/push/v1/ring", Seq: 5, Tag: "01020304"}); err != nil {
+		t.Fatal(err)
+	}
+	r, ok, _ := st.Ring(a)
+	if !ok || r.Secret != [32]byte{1} || r.State != "armed" || r.DeclaredAt == 0 || st.RingSeq(a) != 5 {
+		t.Fatalf("ring %+v", r)
+	}
+	st.DeleteRing(a)
+	if _, ok, _ := st.Ring(a); ok || st.RingSeq(a) != 5 {
+		t.Fatal("the highest seq is kept after a deletion")
+	}
+	q := func(dev, msg, state string, due int64) int64 {
+		st.QueueRing(RingEntry{Device: dev, Msg: msg, Kind: "done", Group: msg, Body: []byte("{}"), State: state, DueAt: due, Deadline: due + 900})
+		es, _ := st.ringEntries(`device=? AND msg=?`, dev, msg)
+		return es[0].ID
+	}
+	a1 := q(a, "r-1", RingDue, 100)
+	q(a, "r-2", RingDue, 50) // after r-1, though due earlier
+	b1 := q(b, "r-3", RingCheck, 10)
+	if fresh, _ := st.QueueRing(RingEntry{Device: a, Msg: "r-1", Kind: "done", Body: []byte("{}"), State: RingDue}); fresh {
+		t.Fatal("queued twice")
+	}
+	if ds, _ := st.RingDevices(60); len(ds) != 1 || ds[0] != b {
+		t.Fatalf("devices at 60: %v (a's oldest entry is due at 100)", ds)
+	}
+	if ds, _ := st.RingDevices(100); len(ds) != 2 || ds[0] != a {
+		t.Fatalf("devices at 100: %v", ds)
+	}
+	if h, _, _ := st.HeadRing(a); h.ID != a1 {
+		t.Fatalf("head %+v", h)
+	}
+	if due, _ := st.DueRings(100); len(due) != 1 || due[0].ID != a1 {
+		t.Fatalf("due %+v", due)
+	}
+	st.FinishRing(a1, RingSent)
+	if ok, _ := st.FinishRing(a1, RingDropped); ok {
+		t.Fatal("ended twice")
+	}
+	if c := st.RingCounts(); c[RingSent] != 1 || c[RingDue] != 1 || c[RingCheck] != 1 {
+		t.Fatalf("counts %v", c)
+	}
+	_ = b1
+	if n, _ := st.PruneRings(Now() + 1); n != 1 {
+		t.Fatalf("pruned %d", n)
+	}
+	st.PutDevice(Device{AID: b, Kind: "phone", Name: "b"})
+	st.PutRing(Ring{Device: b, URL: "https://h/push/v1/ring", Seq: 1})
+	st.RemoveDevice(b)
+	if _, ok, _ := st.Ring(b); ok || st.RingSeq(b) != 0 {
+		t.Fatal("removed device kept its ring")
+	}
+	if es, _ := st.OpenRings(b); len(es) != 0 {
+		t.Fatal("removed device kept its entries")
+	}
+}

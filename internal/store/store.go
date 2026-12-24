@@ -223,6 +223,24 @@ CREATE TABLE delegation (
 CREATE INDEX delegation_rev ON delegation(rev);
 CREATE INDEX delegation_parent ON delegation(parent_session);
 `,
+	// 6: the feature ring (ANet Inbox 0.4.1). A phone's ring declaration
+	// (its ring secret, the address of its push relay, the declaration's
+	// seq and tag, the state the relay last reported and when the phone
+	// declared it), and the queue of rings: per phone and message the
+	// unsealed ring body, which holds only masked text the store keeps for
+	// the message anyway, its state (due, check, sent, dropped, skipped),
+	// when it is due, its deadline, its attempts and whether it replaced
+	// the content-free wake of its copy.
+	`
+CREATE TABLE ring (device TEXT PRIMARY KEY, secret BLOB NOT NULL, url TEXT NOT NULL, seq INTEGER NOT NULL,
+  tag TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'armed', state_at INTEGER NOT NULL DEFAULT 0, declared_at INTEGER NOT NULL);
+CREATE TABLE ringq (id INTEGER PRIMARY KEY, device TEXT NOT NULL, msg TEXT NOT NULL, kind TEXT NOT NULL,
+  grp TEXT NOT NULL, ref TEXT NOT NULL, body BLOB NOT NULL, last_input INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL, due_at INTEGER NOT NULL, deadline INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+  wake INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+CREATE UNIQUE INDEX ringq_msg ON ringq(device, msg);
+CREATE INDEX ringq_due ON ringq(state, due_at);
+`,
 }
 
 // SchemaVersion is the schema version this package writes.
@@ -378,6 +396,9 @@ func (s *Store) RemoveDevice(aid string) error {
 	_, err := s.db.Exec(`DELETE FROM device WHERE aid=?`, aid)
 	if err == nil {
 		_, err = s.db.Exec(`UPDATE outbox SET state='cancelled' WHERE device=? AND state IN ('pending','sent')`, aid)
+	}
+	if err == nil {
+		err = s.forgetRings(aid)
 	}
 	return err
 }
@@ -1675,6 +1696,25 @@ func (s *Store) ClosePair() { s.db.Exec(`UPDATE pair SET used=1`) }
 func (s *Store) Audit(ref, event string, detail any) {
 	b, _ := json.Marshal(detail)
 	s.db.Exec(`INSERT INTO audit (at, ref, event, detail) VALUES (?,?,?,?)`, Now(), ref, event, string(b))
+}
+
+// AuditTrail returns the latest entries of the audit trail, newest first,
+// each as "event ref detail".
+func (s *Store) AuditTrail(limit int) ([]string, error) {
+	rows, err := s.db.Query(`SELECT event, ref, detail FROM audit ORDER BY seq DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var e, r, d string
+		if err := rows.Scan(&e, &r, &d); err != nil {
+			return nil, err
+		}
+		out = append(out, e+" "+r+" "+d)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Get(k string) string {

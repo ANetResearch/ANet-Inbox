@@ -347,7 +347,15 @@ func (s *server) call(name string, args map[string]any) (string, error) {
 		if id == "" {
 			return "", errNoTask
 		}
-		if err := cl.Do(ctx, "POST", "/v1/agent/tasks/"+id+"/finish", map[string]string{"State": arg(args, "state"), "Text": arg(args, "text")}, nil); err != nil {
+		// The terminal's idle time, as for ask: a result reaches phones
+		// without an alert while the owner is at the computer.
+		body := map[string]any{"State": arg(args, "state"), "Text": arg(args, "text")}
+		if os.Getenv("ANET_INBOX_HEADLESS") != "1" {
+			if idle := terminalIdle(); idle != nil {
+				body["idle_s"] = *idle
+			}
+		}
+		if err := cl.Do(ctx, "POST", "/v1/agent/tasks/"+id+"/finish", body, nil); err != nil {
 			return "", err
 		}
 		if id == s.task {
@@ -425,12 +433,16 @@ func (s *server) call(name string, args map[string]any) (string, error) {
 	return "", fmt.Errorf("unknown tool %s", name)
 }
 
+// terminalIdle measures the owner's presence at the agent's terminal
+// (replaced in tests).
+var terminalIdle = hooks.TerminalIdle
+
 // ask builds a request of any form and reports its outcome in words.
 func (s *server) ask(ctx context.Context, args map[string]any) (string, error) {
 	req := core.AskRequest{Text: arg(args, "question"), Risk: n(args, "risk", 1), Category: arg(args, "category"), TTL: n(args, "ttl_s", 0),
 		Detail: arg(args, "detail"), Source: "mcp", Thread: s.thread, Agent: s.agent, App: s.app, Headless: os.Getenv("ANET_INBOX_HEADLESS") == "1"}
 	if !req.Headless {
-		req.IdleS = hooks.TerminalIdle()
+		req.IdleS = terminalIdle()
 	}
 	id, err := s.taskOf(ctx, args)
 	if err != nil {

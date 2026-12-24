@@ -150,8 +150,8 @@ func (c *Core) waitChange(ctx context.Context, d store.Device, op, key, focus st
 		return false, err
 	}
 	defer release()
-	c.notePresence(d.AID, true, focus, true)
-	defer c.notePresence(d.AID, true, focus, true)
+	start := c.notePresence(d.AID, true, focus, true, nowSeq)
+	defer c.notePresence(d.AID, true, focus, true, start)
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	ticker := time.NewTicker(waitTick)

@@ -60,6 +60,7 @@ type Core struct {
 	listAnswered map[string]time.Time            // device → its latest answer of a live read of the list
 	waits        map[string]map[string]*waitSlot // device → session → its waiting read
 	presence     map[string]presence             // device (this Inbox's AID: ANet One here) → its latest report
+	presSeq      uint64                          // the order of presence reports
 	indexQ       chan string                     // sessions to index (indexSoon)
 	indexDue     map[string]bool                 // sessions in indexQ
 	delegSig     chan struct{}                   // closed at the next change of a delegation
@@ -79,6 +80,9 @@ type Core struct {
 	// device; tests replace it.
 	Waker func(d store.Device, w Wake)
 	wk    wakes
+
+	// The feature ring (ring.go).
+	rg ringer
 }
 
 // New returns an Inbox. Self is the AID of the node it serves.
@@ -91,6 +95,7 @@ func New(st *store.Store, nc *node.Client, lay paths.Layout, cfg paths.Config, s
 		steps: map[string]int64{}, indexing: map[string]*sync.Mutex{}, resumes: map[string]*pendingResume{},
 		sessSig: map[string]chan struct{}{}, listAnswered: map[string]time.Time{}, waits: map[string]map[string]*waitSlot{}, presence: map[string]presence{},
 		indexQ: make(chan string, 256), indexDue: map[string]bool{}, delegSig: make(chan struct{}),
+		rg: newRinger(),
 	}
 	c.Waker = c.queueWake
 	pol, err := routing.Parse(st.Routing())
@@ -310,6 +315,8 @@ type NoticeRequest struct {
 	Agent  string `json:"agent,omitempty"`
 	Pri    *int   `json:"pri,omitempty"`
 	Kind   string `json:"kind,omitempty"` // "notice" (default) or "text"
+
+	attn *ringAttn // the agent needs the owner at the computer (attention): it rings armed phones
 }
 
 // Notify sends a notice (or a plain text message) to every device.
@@ -336,7 +343,7 @@ func (c *Core) Notify(r NoticeRequest) (string, int, error) {
 	if kind == contract.KindText {
 		ev.Class, ev.Ev = routing.Conversation, routing.EvAgent
 	}
-	n, err := c.deliver(m, spec{ev: ev})
+	n, err := c.deliver(m, spec{ev: ev, attn: r.attn})
 	return m.ID, n, err
 }
 
@@ -527,15 +534,19 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 		app = appOf(r.Source)
 	}
 	pol := c.Policy()
+	// Presence is decided for every mode: a phone that rings is rung at
+	// once while the owner is away, and checked again later otherwise.
+	away := c.ownerAway(r.Headless, r.Present, r.IdleS)
 	switch pol.DecisionMode(m.Thread, app, a.Form) {
 	case routing.Never:
 		return store.Ask{}, fail("no_surface", "the routing policy sends no requests of this agent to devices")
 	case routing.Away:
-		if !c.ownerAway(r.Headless, r.Present, r.IdleS) {
+		if !away {
 			return store.Ask{}, fail("owner_present", "the owner is at this computer; the routing policy sends this request to devices only when the owner is away")
 		}
 	}
-	ev := routing.Event{Class: routing.Decisions, Thread: m.Thread, App: app, Pri: contract.PriUrgent, TaskID: r.TaskID, TaskFrom: task.From}
+	// The routing policy reads Present for results only: no copy changes.
+	ev := routing.Event{Class: routing.Decisions, Thread: m.Thread, App: app, Pri: contract.PriUrgent, TaskID: r.TaskID, TaskFrom: task.From, Present: !away}
 	answerable, err := c.answerable(m, ev, pol)
 	if err != nil {
 		return store.Ask{}, err
@@ -555,7 +566,7 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 		}
 		c.promote(task)
 	}
-	sent, err := c.deliver(m, spec{ev: ev})
+	sent, err := c.deliver(m, spec{ev: ev, away: away, lastInput: lastInput(r), command: commandAsk(r)})
 	if err != nil {
 		return rec, err
 	}
@@ -565,6 +576,33 @@ func (c *Core) CreateAsk(r AskRequest) (store.Ask, error) {
 		c.TaskStatus(task.ID, contract.Status{State: "waiting", Ev: contract.EvWaiting, Ask: m.ID})
 	}
 	return rec, nil
+}
+
+// lastInput is the time of the owner's last input at the terminal of a
+// request, as a ring's presence check reads it: -1 for a headless run
+// (always away), now minus the reported idle time, now when the caller saw
+// the owner, else 0 (unknown).
+func lastInput(r AskRequest) int64 {
+	switch {
+	case r.Headless:
+		return -1
+	case r.IdleS != nil && *r.IdleS >= 0:
+		return now() - int64(*r.IdleS)
+	case r.Present:
+		return now()
+	}
+	return 0
+}
+
+// commandAsk reports whether a request is a command approval whose text
+// is the whole command (Bash, PowerShell): the text is the tool's name and
+// the exact command, which has no white space to fold and nothing masked.
+func commandAsk(r AskRequest) bool {
+	if r.Tool != "Bash" && r.Tool != "PowerShell" {
+		return false
+	}
+	cmd := strings.TrimSpace(r.Command)
+	return cmd != "" && strings.Join(strings.Fields(cmd), " ") == cmd && r.Text == r.Tool+": "+cmd
 }
 
 // granted records a request that a grant of the owner allows.
@@ -657,6 +695,10 @@ func (c *Core) closeAsk(a store.Ask, reason, byName string, choice *int) {
 			}
 		}
 	}
+	// The close of a request that rang replaces its banner on the phones
+	// (feature ring); the close copies are those of 0.4.0.
+	id := contract.NewID("c-")
+	c.ringClose(a, id, reason, byName)
 	holders, err := c.st.CancelPending(a.Msg.ID)
 	if err != nil {
 		c.logf("close %s: %v", a.Msg.ID, err)
@@ -671,7 +713,7 @@ func (c *Core) closeAsk(a store.Ask, reason, byName string, choice *int) {
 	if len(only) == 0 {
 		return
 	}
-	m := contract.Message{ID: contract.NewID("c-"), Kind: contract.KindClose, At: now(), ReplyTo: a.Msg.ID, Thread: a.Msg.Thread,
+	m := contract.Message{ID: id, Kind: contract.KindClose, At: now(), ReplyTo: a.Msg.ID, Thread: a.Msg.Thread,
 		Close: &contract.Close{Reason: reason, By: byName, Choice: choice}}
 	c.fanout(m, only)
 }
@@ -1084,6 +1126,16 @@ func (c *Core) Finish(id, state, text, agent string) error {
 	return c.finish(id, state, text, agent, nil)
 }
 
+// FinishIdle is Finish with the idle time of the agent's terminal in
+// seconds, when the caller knows it (nil: unknown): a result reaches
+// phones without an alert while the owner is at the computer.
+func (c *Core) FinishIdle(id, state, text, agent string, idle *int) error {
+	if idle != nil && *idle < 0 {
+		idle = nil
+	}
+	return c.finish(id, state, text, agent, idle)
+}
+
 // finish is Finish with the idle time of the session's terminal, when
 // known (presence).
 func (c *Core) finish(id, state, text, agent string, idle *int) error {
@@ -1211,9 +1263,13 @@ func (c *Core) Run(ctx context.Context) {
 	defer release.Stop()
 	go c.runIndexer(ctx)
 	go c.RedeclareUpstreams(ctx)
+	rings := make(chan struct{})
+	go func() { c.runRinger(ctx); close(rings) }()
+	c.kickRinger() // rings left due by the last run
 	for {
 		select {
 		case <-ctx.Done():
+			<-rings
 			return
 		case <-c.kick:
 			c.sendDue(ctx)
@@ -1222,6 +1278,7 @@ func (c *Core) Run(ctx context.Context) {
 			c.promoteDue()
 			c.sendDigests()
 			c.sendWakes()
+			c.sendDueRings()
 			c.sendDue(ctx)
 		case <-poll.C:
 			c.pollSent(ctx)
@@ -1268,6 +1325,11 @@ func (c *Core) Prune() {
 		c.logf("retention: %v", err)
 	} else if n > 0 {
 		c.logf("retention: forgot %d removed transcript entries", n)
+	}
+	if n, err := c.st.PruneRings(t - settledDays*day); err != nil {
+		c.logf("retention: %v", err)
+	} else if n > 0 {
+		c.logf("retention: forgot %d rings", n)
 	}
 	c.dropUnwanted()
 	for _, f := range p.Files {
@@ -1473,13 +1535,15 @@ type Status struct {
 	Outbox   map[string]int `json:"outbox"`
 	NodeUp   bool           `json:"node_up"`
 	NodeName string         `json:"node_version,omitempty"`
+	// Rings counts the rings of the last 48 hours by state (feature ring).
+	Rings map[string]int `json:"rings"`
 }
 
 func (c *Core) Status() Status {
 	devs, _ := c.st.Devices()
 	pend, _ := c.st.PendingAsks()
 	s := Status{AID: c.self, Name: c.cfg.Name, Version: c.Version, Contract: contract.Version, Features: contract.InboxFeatures,
-		Writer: c.Writer, Devices: devs, Pending: pend, Outbox: c.st.OutboxCounts()}
+		Writer: c.Writer, Devices: devs, Pending: pend, Outbox: c.st.OutboxCounts(), Rings: c.RingCounts()}
 	if ns, err := c.node.Status(); err == nil {
 		s.NodeUp, s.NodeName = true, ns.Version
 	}

@@ -109,6 +109,15 @@ type spec struct {
 	// notice gives the card subset: what a device without the feature
 	// status receives instead of a status, if anything.
 	notice func(m contract.Message, d store.Device) (contract.Message, bool)
+
+	// The feature ring. A request: whether the owner is away, the time of
+	// the owner's last input (lastInput) and whether it is a command
+	// approval whose text is the whole command. attn marks the notice of
+	// an agent that needs the owner at the computer.
+	away      bool
+	lastInput int64
+	command   bool
+	attn      *ringAttn
 }
 
 // deliver queues m for the devices of the group, each copy routed by the
@@ -128,9 +137,13 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 	urgent := urgentGate{c: c, thread: m.Thread}
 	// Presence (1.3) decides which device alerts for a notice, a text or a
 	// result; requests keep the rules of before.
+	var rs *ringScope
+	if sp.ev.Class != "" {
+		rs = &ringScope{armed: c.armedRings(devs, pol), pol: pol}
+	}
 	showing, target := false, ""
 	if sp.ev.Class != "" && sp.ev.Class != routing.Decisions {
-		showing, target = c.presenceRoute(m)
+		showing, target = c.presenceRoute(m, rs.armed)
 	}
 	n := 0
 	for _, d := range devs {
@@ -205,7 +218,11 @@ func (c *Core) deliver(m contract.Message, sp spec) (int, error) {
 		if err != nil {
 			return n, err
 		}
-		if r.Wake && c.Waker != nil && Wakeable(d) {
+		wake := r.Wake && c.Waker != nil && Wakeable(d)
+		if c.ringFor(d, m, out, r, sp, rs, wake) {
+			wake = false // the ring replaces the wake (sent if the ring does not go)
+		}
+		if wake {
 			c.Waker(d, Wake{Msg: m.ID, At: max(now(), r.HoldUntil), Urgent: sp.ev.Class == routing.Decisions})
 		}
 		n++

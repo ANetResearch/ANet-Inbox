@@ -225,6 +225,8 @@ type Policy struct {
 	VisibleAfter  int                 `json:"visible_after_s"`    // a provisional task is shown after this long
 	LongTask      int                 `json:"long_task_s"`        // a finished task that ran this long alerts a card
 	AwayAfter     int                 `json:"away_after_s"`       // the owner counts as away from a terminal without input for this long; 0: the terminal does not count
+	PhoneRing     bool                `json:"phone_ring"`         // phones that declared the feature ring receive audible rings through their push relay
+	RingHosts     []string            `json:"ring_hosts"`         // the host names a ring may be posted to; empty: the host of the hub the node uses
 
 	// The session switches (contract 1.2) for the whole Inbox; classes and
 	// devices may set their own (Content).
@@ -264,6 +266,8 @@ func Default() Policy {
 		VisibleAfter:  120,
 		LongTask:      120,
 		AwayAfter:     120,
+		PhoneRing:     true,
+		RingHosts:     []string{},
 		Sessions:      true,
 		Prompts:       true,
 		Transcripts:   TranscriptsOff,
@@ -358,6 +362,9 @@ func (p *Policy) fill() {
 	if len(p.Agents) == 0 {
 		p.Agents = d.Agents
 	}
+	if p.RingHosts == nil {
+		p.RingHosts = []string{}
+	}
 }
 
 // Check reports the first value of the policy that is not allowed.
@@ -418,6 +425,14 @@ func (p Policy) Check() error {
 	if p.VisibleAfter < 0 || p.VisibleAfter > 86400 || p.LongTask < 0 || p.LongTask > 86400 || p.AwayAfter < 0 || p.AwayAfter > 86400 {
 		return fmt.Errorf("visible_after_s, long_task_s and away_after_s: 0–86400")
 	}
+	if len(p.RingHosts) > MaxRingHosts {
+		return fmt.Errorf("ring_hosts: at most %d host names", MaxRingHosts)
+	}
+	for i, h := range p.RingHosts {
+		if !RingHostName(h) {
+			return fmt.Errorf("ring_hosts[%d]: a host name in lower case, not an IP address", i)
+		}
+	}
 	if !p.Transcripts.valid() {
 		return fmt.Errorf("transcripts: off or compact")
 	}
@@ -432,6 +447,30 @@ func (p Policy) Check() error {
 		}
 	}
 	return nil
+}
+
+// MaxRingHosts bounds the policy's ring_hosts.
+const MaxRingHosts = 16
+
+// RingHostName reports whether h is a DNS host name in lower case whose
+// last label is not all digits (an IP address in any notation is not one).
+func RingHostName(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	labels := strings.Split(h, ".")
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(l); i++ {
+			c := l[i]
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
 func validPattern(s string) bool {

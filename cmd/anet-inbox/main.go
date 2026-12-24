@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,12 +34,13 @@ import (
 	"github.com/ANetResearch/ANet-Inbox/internal/mcp"
 	"github.com/ANetResearch/ANet-Inbox/internal/node"
 	"github.com/ANetResearch/ANet-Inbox/internal/paths"
+	"github.com/ANetResearch/ANet-Inbox/internal/ring"
 	"github.com/ANetResearch/ANet-Inbox/internal/scheduler"
 	"github.com/ANetResearch/ANet-Inbox/internal/service"
 	"github.com/ANetResearch/ANet-Inbox/internal/store"
 )
 
-var version = "0.4.0"
+var version = "0.4.1"
 
 const usage = `anet-inbox: the layer between the owner's devices and the agents on this machine
 
@@ -236,6 +238,11 @@ func serve(lay paths.Layout) error {
 	}
 	c := core.New(st, nc, lay, cfg, ns.AID, logf)
 	c.Version = version
+	if o, err := ringOptions(); err != nil {
+		return err
+	} else {
+		c.SetRingOptions(o)
+	}
 	c.Writer = node.ForeignWriter(cfg.AnetDataDir) == ""
 
 	svcLn, err := listenUnix(lay.ServiceSocket())
@@ -270,6 +277,28 @@ func serve(lay paths.Layout) error {
 	svcLn.Close()
 	localLn.Close()
 	return nil
+}
+
+// ringOptions are the settings of ring calls that a test rig may give
+// through the environment: ANET_INBOX_RING_CA, a PEM file of roots that
+// replace the system's, and ANET_INBOX_RING_ALLOW_PRIVATE=1, which lets a
+// direct call reach a relay on a private or loopback address. Neither is
+// for production use.
+func ringOptions() (ring.Options, error) {
+	var o ring.Options
+	if f := os.Getenv("ANET_INBOX_RING_CA"); f != "" {
+		pem, err := os.ReadFile(f)
+		if err != nil {
+			return o, fmt.Errorf("ANET_INBOX_RING_CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return o, fmt.Errorf("ANET_INBOX_RING_CA: no certificate in %s", f)
+		}
+		o.RootCAs = pool
+	}
+	o.AllowPrivate = os.Getenv("ANET_INBOX_RING_ALLOW_PRIVATE") == "1"
+	return o, nil
 }
 
 func listenUnix(path string) (net.Listener, error) {
@@ -625,6 +654,9 @@ func status(lay paths.Layout) error {
 		fmt.Printf("  %s risk %d expires %s  %s\n", a.Msg.ID, a.Msg.Ask.Risk, time.Unix(a.Msg.Ask.Expires, 0).Format("15:04:05"), a.Msg.Text)
 	}
 	fmt.Printf("outbox     %v\n", s.Outbox)
+	if s.Rings != nil {
+		fmt.Printf("rings      %v\n", s.Rings)
+	}
 	return nil
 }
 

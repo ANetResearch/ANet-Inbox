@@ -118,11 +118,14 @@ func Handler(c *core.Core) http.Handler {
 	})
 
 	mux.HandleFunc("POST /v1/tasks/finish", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ ID, State, Text, Agent string }
+		var req struct {
+			ID, State, Text, Agent string
+			IdleS                  *int `json:"idle_s"`
+		}
 		if !decode(w, r, &req) {
 			return
 		}
-		if err := c.Finish(req.ID, req.State, req.Text, req.Agent); err != nil {
+		if err := c.FinishIdle(req.ID, req.State, req.Text, req.Agent, req.IdleS); err != nil {
 			fail(w, err)
 			return
 		}
@@ -153,7 +156,7 @@ func Handler(c *core.Core) http.Handler {
 	})
 
 	mux.HandleFunc("GET /v1/devices", func(w http.ResponseWriter, r *http.Request) {
-		ds, err := c.Store().Devices()
+		ds, err := c.DevicesWithRing()
 		if err != nil {
 			fail(w, err)
 			return
@@ -507,11 +510,14 @@ func agentRoutes(mux *http.ServeMux, c *core.Core) {
 	})
 
 	mux.HandleFunc("POST /v1/agent/tasks/{id}/finish", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ State, Text, Agent string }
+		var req struct {
+			State, Text, Agent string
+			IdleS              *int `json:"idle_s"`
+		}
 		if !decode(w, r, &req) {
 			return
 		}
-		if err := c.Finish(r.PathValue("id"), req.State, req.Text, req.Agent); err != nil {
+		if err := c.FinishIdle(r.PathValue("id"), req.State, req.Text, req.Agent, req.IdleS); err != nil {
 			fail(w, err)
 			return
 		}

@@ -244,3 +244,50 @@ func TestGrantRoutes(t *testing.T) {
 		}
 	}
 }
+
+// The finish endpoints take the terminal's idle time: a result while the
+// owner types reaches phones without an alert.
+func TestFinishTakesIdleTime(t *testing.T) {
+	srv, c := server(t)
+	phone := "bafyrei" + strings.Repeat("e", 52)
+	c.Store().PutDevice(store.Device{AID: phone, Kind: contract.DevicePhone, Name: "iPhone", Features: []string{"ask", "result", "status", "task"},
+		Limits: contract.DefaultLimits(contract.DevicePhone), MaxRisk: 2, Contract: "1.1", Added: 2})
+	last := func() contract.Message {
+		ds, _ := c.Store().DeliveriesTo(phone)
+		var m contract.Message
+		json.Unmarshal(ds[len(ds)-1].Body, &m)
+		return m
+	}
+	for i, tc := range []struct {
+		path, body string
+		pri        int
+	}{
+		{"/v1/agent/tasks/%s/finish", `{"state":"done","text":"ok","idle_s":5}`, contract.PriSilent},
+		{"/v1/agent/tasks/%s/finish", `{"state":"done","text":"ok","idle_s":600}`, contract.PriNormal},
+		{"/v1/agent/tasks/%s/finish", `{"state":"failed","text":"no"}`, contract.PriUrgent},
+		{"/v1/tasks/finish", `{"id":"%s","state":"failed","text":"no","idle_s":5}`, contract.PriSilent},
+		{"/v1/tasks/finish", `{"id":"%s","state":"done","text":"ok"}`, contract.PriNormal},
+	} {
+		_, out := do(t, srv, "POST", "/v1/agent/tasks", fmt.Sprintf(`{"thread":"claude:x","agent":"Claude Code","app":"claude-code","title":"Build %d"}`, i))
+		id := out["id"].(string)
+		path, body := tc.path, tc.body
+		if strings.Contains(path, "%s") {
+			path = fmt.Sprintf(path, id)
+		} else {
+			body = fmt.Sprintf(body, id)
+		}
+		if code, out := do(t, srv, "POST", path, body); code != 200 {
+			t.Fatalf("%s %d %v", path, code, out)
+		}
+		if m := last(); m.Kind != contract.KindResult || m.ReplyTo != id || m.Priority() != tc.pri {
+			t.Fatalf("%s %s: %+v", path, body, m)
+		}
+	}
+	// The devices list the ring state of each phone.
+	if code, out := do(t, srv, "GET", "/v1/devices", ""); code != 200 || !strings.Contains(fmt.Sprint(out), "ring:none") {
+		t.Fatalf("devices %d %v", code, out)
+	}
+	if code, out := do(t, srv, "GET", "/v1/status", ""); code != 200 || out["rings"] == nil {
+		t.Fatalf("status %d %v", code, out)
+	}
+}

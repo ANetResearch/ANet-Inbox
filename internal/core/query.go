@@ -237,12 +237,26 @@ func (c *Core) hello(caller store.Device, q contract.Query) (any, error) {
 		maxRisk = min(maxRisk, max(l.MaxRisk, 0))
 	}
 	name := contract.Clip(strings.TrimSpace(q.Name), contract.MaxNameBytes)
+	// The feature ring: only the device itself declares it. Declare sets
+	// hello_at, which leaves every earlier declaration invalid; one that
+	// stays in place is kept valid explicitly.
+	row, had, _ := c.st.Ring(d.AID)
+	wasValid := ringValid(d, row, had)
 	if err := c.st.Declare(d.AID, version, features, lim, maxRisk, name); err != nil {
 		return nil, err
 	}
-	c.st.Audit(d.AID, "device_hello", map[string]any{"contract": version, "features": features, "by": caller.AID})
 	d, _, _ = c.st.Device(d.AID)
-	return Hello{Inbox: c.inboxInfo(), Device: d, Time: now()}, nil
+	var report *contract.RingReport
+	if d.AID == caller.AID {
+		report = c.helloRing(d, q, wasValid)
+	} else {
+		if wasValid && d.Has(contract.FeatRing) {
+			c.st.TouchRing(d.AID) // a registrar's hello never changes a declaration
+		}
+		report = c.ringReport(d)
+	}
+	c.st.Audit(d.AID, "device_hello", map[string]any{"contract": version, "features": features, "by": caller.AID, "ring": q.Ring != nil})
+	return Hello{Inbox: c.inboxInfo(), Device: d, Time: now(), Ring: report}, nil
 }
 
 // TaskInfo is a task as the owner's devices see it.
@@ -397,7 +411,7 @@ func (c *Core) sync(d store.Device, since int64) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := SyncReply{Messages: []json.RawMessage{}, Cursor: cursor, More: more}
+	out := SyncReply{Messages: []json.RawMessage{}, Cursor: cursor, More: more, Ring: c.ringReport(d)}
 	for _, x := range ds {
 		out.Messages = append(out.Messages, json.RawMessage(x.Body))
 	}
