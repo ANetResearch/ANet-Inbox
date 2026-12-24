@@ -152,6 +152,36 @@ func computerRoutes(mux *http.ServeMux, c *core.Core) {
 		reply(w, x)
 	})
 
+	// Run on: the projects of a computer whose Inbox this one joined, and a
+	// task started there (task.op "new"), answered by that computer.
+	mux.HandleFunc("POST /v1/computers/projects", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Computer string `json:"computer"`
+		}
+		if !decode(w, r, &req) {
+			return
+		}
+		out, err := c.ComputerProjects(r.Context(), req.Computer)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, out)
+	})
+
+	mux.HandleFunc("POST /v1/computers/tasks", func(w http.ResponseWriter, r *http.Request) {
+		var req core.ComputerTaskRequest
+		if !decode(w, r, &req) {
+			return
+		}
+		out, err := c.StartOnComputer(r.Context(), req)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, out)
+	})
+
 	mux.HandleFunc("POST /v1/delegations", func(w http.ResponseWriter, r *http.Request) {
 		var req core.DelegateRequest
 		if !decode(w, r, &req) {

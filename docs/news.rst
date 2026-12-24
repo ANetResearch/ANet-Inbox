@@ -35,9 +35,14 @@ project and delegation between the owner's computers.
   session reference) and ``parent_title``; sessions carry ``parent``,
   ``ref`` and ``children``; ``sessions`` takes ``roots``.
 * Starting work from a device (:ref:`start-task`): ``task.op`` ``new``
-  with ``project`` and ``role``, and the query ``projects`` (the projects
-  opened in ANet One within 30 days and the folder *ANet Tasks*). Unknown
-  projects and roles are refused.
+  with ``project``, ``role`` and ``title``, and the query ``projects`` (the
+  projects opened in ANet One within 30 days and the folder *ANet Tasks*).
+  Unknown projects and roles are refused.
+* Run on (:ref:`run-on`): the owner's application reads the projects of a
+  computer whose Inbox this one joined and starts a task there (``POST
+  /v1/computers/projects``, ``POST /v1/computers/tasks``), with the same
+  query and message a device uses; computers of 1.2 or older are refused
+  with ``not_supported`` before anything is sent.
 * Delegation (:ref:`delegation`): ``task.op`` ``delegate`` between the
   owner's computers, accepted only where the owner turned on *accept work
   from agents on* the sending computer (``anet-inbox computers``; turned

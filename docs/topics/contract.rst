@@ -186,8 +186,8 @@ Kinds
     object ``task``: ``trust`` (0–3), ``due`` (Unix seconds), ``ctx``
     (context references), and ``op: "cancel"`` with ``reply_to`` to cancel a
     task. Version 1.3 adds ``op: "new"`` with ``project`` and ``role``
-    (keys of at most 64 characters of ``[A-Za-z0-9._:-]``) to start a task
-    in a project (:ref:`start-task`), and ``op: "delegate"`` with ``title``,
+    (keys of at most 64 characters of ``[A-Za-z0-9._:-]``) and an optional
+    ``title`` to start a task in a project (:ref:`start-task`), and ``op: "delegate"`` with ``title``,
     ``brief`` (at most 12 KiB), ``project``, ``role``, ``notify``,
     ``parent``, ``ref`` and ``parent_title``, sent by one of the owner's
     Inboxes to another (:ref:`delegation`). Any other ``op`` is refused with

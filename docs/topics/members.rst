@@ -100,10 +100,16 @@ From the panel, ANet One or the command line, the owner may:
   when the task has ended and its policy allows it;
 * cancel a task (``POST /v1/upstreams/{aid}/tasks/{id}/cancel``);
 * give the upstream a new task (``POST /v1/upstreams/{aid}/tasks``), for
-  the agents of a thread, or for its default thread.
+  the agents of a thread, or for its default thread;
+* with an upstream of contract 1.3, read its projects and start a task in
+  one of them (``POST /v1/computers/projects`` and ``POST
+  /v1/computers/tasks``; :ref:`run-on`).
 
 Each of these is a ``message.send/1`` call to the upstream through the
-delivery queue; its outcome is recorded in the mirror as above.
+delivery queue; its outcome is recorded in the mirror as above. A task
+started in a project is sent at once and answered with the upstream's
+decision; it goes through the delivery queue only when the upstream does
+not answer in time.
 
 The query proxy
 ===============

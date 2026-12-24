@@ -478,6 +478,24 @@ Computers and delegations (1.3)
      - The switch *accept work from agents on* a computer:
        ``{"computer": NAME_OR_AID, "accept": B}``. Off by default. Answers
        the computer; ``unknown_computer``.
+   * - ``POST /v1/computers/projects``
+     - *Run on*: the projects of a computer whose Inbox this one joined,
+       answered by that computer: ``{"computer": NAME_OR_AID}``. Answers
+       the computer's projects (below). Refusals ``unknown_computer``,
+       ``not_owner`` (a collaborator's computer), ``not_supported`` (a
+       computer that joined this Inbox, or an Inbox older than 0.4, which
+       does not declare contract 1.3 with ``start``), ``timeout`` and
+       ``unreachable`` (the computer did not answer within 20 seconds),
+       ``refused`` (the computer refused the query, with its reason).
+   * - ``POST /v1/computers/tasks``
+     - *Run on*: starts a task on that computer with ``task.op`` ``new``
+       (body below). Answers the start (below), whose ``state`` is
+       ``accepted``, ``refused`` (with the computer's ``reason``) or
+       ``queued``. Refusals made here: those of ``POST
+       /v1/computers/projects``, ``bad_text`` (empty, or over 4,000
+       characters), ``bad_project``, ``bad_role`` (not a key of at most 64
+       characters of ``[A-Za-z0-9._:-]``), ``too_large`` (the message over
+       16 KiB).
    * - ``POST /v1/delegations``
      - Delegates a subtask (body below). Answers the delegation, state
        ``sent``. A repeated ``id`` answers the existing delegation and
@@ -499,6 +517,50 @@ Computers and delegations (1.3)
      - Cancels a delegation: the other computer is asked to cancel the
        task; a delegation not yet accepted ends as ``cancelled`` at once.
        Refused with ``task_ended`` when it has ended.
+
+The computer's projects (``POST /v1/computers/projects``):
+
+.. code-block:: json
+
+   {"computer": {"aid": "bafy…", "name": "Server", "via": "upstream",
+                 "accept": false, "takes": true},
+    "version": "0.4.0", "contract": "1.3",
+    "features": ["ask", "result", "status", "task", "start", "delegate"],
+    "app": "anet-one",
+    "projects": [{"id": "p-tasks", "name": "ANet Tasks", "tasks": true},
+                 {"id": "p-web", "name": "Website", "opened": 1796790000}],
+    "roles": [{"id": "writer", "name": "Writer"}]}
+
+``version``, ``contract`` and ``features`` are those the computer gave in
+its last answer to ``hello``. ``app``, ``projects`` and ``roles`` are its
+answer to the query ``projects`` (:ref:`start-task`): ``app`` is empty when
+ANet One does not take new tasks there, and the lists are then empty.
+
+The body of ``POST /v1/computers/tasks``:
+
+.. code-block:: json
+
+   {"computer": "Server", "text": "Fix the broken link on the home page",
+    "project": "p-web", "role": "writer", "title": "Broken link"}
+
+``project`` and ``role`` are optional keys from the computer's projects
+(without ``project`` the task runs in its folder *ANet Tasks*); ``title``
+is optional and defaults to the text's first line. The answer:
+
+.. code-block:: json
+
+   {"id": "m-8f2k4w0q1z", "computer": {"aid": "bafy…", "name": "Server",
+    "via": "upstream", "accept": false, "takes": true},
+    "state": "refused", "reason": "unknown_project"}
+
+``id`` is the message's id, which is also the task's id on the other
+computer and in the mirror (``GET /v1/upstreams/{aid}/tasks/{id}``).
+``state`` is ``accepted`` (the computer started the task), ``refused``
+(``reason`` gives the computer's code: ``unknown_project``,
+``unknown_role``, ``not_owner``, or the node's reason) or ``queued`` (the
+computer did not answer within 20 seconds: the message goes through the
+delivery queue, the computer starts the task once, and its answer is
+recorded in the mirror; ``message`` says why). See :ref:`run-on`.
 
 The body of ``POST /v1/delegations``:
 

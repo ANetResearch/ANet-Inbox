@@ -24,7 +24,13 @@ func (c *Core) startTask(d store.Device, m contract.Message) contract.Ack {
 		ack.Reason = reason
 		return ack
 	}
-	t := store.Task{ID: m.ID, Thread: m.Thread, From: d.AID, Text: m.Text, Title: contract.Clip(firstLine(c.mask(m.Text)), contract.MaxTitleBytes),
+	// The title the device gave (1.3, for a task started from another of
+	// the owner's computers), or the text's first line.
+	title := contract.Clip(firstLine(c.mask(m.Task.Title)), contract.MaxTitleBytes)
+	if title == "" {
+		title = contract.Clip(firstLine(c.mask(m.Text)), contract.MaxTitleBytes)
+	}
+	t := store.Task{ID: m.ID, Thread: m.Thread, From: d.AID, Text: m.Text, Title: title,
 		State: "open", Origin: d.Name, Source: "device", Project: m.Task.Project, Role: m.Task.Role}
 	if c.oneRegistered() {
 		t.Route, t.App = routeOne, contract.AppANetOne

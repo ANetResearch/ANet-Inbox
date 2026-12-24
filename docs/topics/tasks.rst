@@ -165,8 +165,9 @@ this computer with a ``task`` message whose ``task.op`` is ``new``:
 
 ``text`` is the instruction. ``project`` is the key of a project from the
 query ``projects``; without it the task runs in the folder *ANet Tasks*.
-``role`` is the key of an agent role from the same query. The device first
-reads what it may offer:
+``role`` is the key of an agent role from the same query. ``title`` is
+optional; the task's title is the text's first line without it. The device
+first reads what it may offer:
 
 ``{"op": "projects"}``
     ``projects``: the projects opened in ANet One on this computer within
@@ -190,6 +191,40 @@ session works on it, so that the device follows the task as that session's
 turn; otherwise the task waits for the Inbox's agents as any task from a
 device does (``tasks next``, the scheduler, an MCP client). When ANet One
 unregisters, the tasks it has not taken go to the other agents.
+
+.. _run-on:
+
+Starting work on another of the owner's computers (1.3)
+-------------------------------------------------------
+
+The owner's application on this computer starts work on another of the
+owner's computers (*Run on*) with the same two calls a device makes, sent
+by this Inbox: the query ``projects`` and a ``task`` message with
+``task.op`` ``new``. The other computer's Inbox answers from its own
+registration of ANet One and decides as for any desktop of its group, so
+its refusals (``unknown_project``, ``unknown_role``, ``not_owner``) reach
+the application unchanged. The local interface has two endpoints for this,
+``POST /v1/computers/projects`` and ``POST /v1/computers/tasks``
+(:ref:`local-computers`).
+
+* Only a computer whose Inbox this one joined (``via`` ``upstream`` in
+  ``GET /v1/computers``) is reached this way. A computer that joined this
+  Inbox is refused with ``not_supported``, and a collaborator's computer
+  with ``not_owner``.
+* Whether the other computer starts work in projects is read from its
+  answer to ``hello``: contract 1.3 and the feature ``start``. An older
+  Inbox is refused with ``not_supported`` before anything is sent, so that
+  the application can use the task of a thread instead (``POST
+  /v1/upstreams/{aid}/tasks``). The answer is kept for an hour, and for ten
+  minutes while the computer does not start work in projects; joining and
+  ``POST /v1/upstreams/{aid}/hello`` renew it.
+* The task is sent at once and the answer waits up to 20 seconds. When the
+  other computer does not answer in time, the message goes through the
+  delivery queue under the same id, which the other computer accepts only
+  once; its later answer is recorded in the mirror.
+* The task appears in the mirror at once (state ``queued``) with its title,
+  and follows the other computer's reports from then on. A refusal ends it
+  as ``failed`` with the reason.
 
 .. _delegation:
 

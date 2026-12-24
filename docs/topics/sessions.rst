@@ -29,7 +29,9 @@ The features that enable them are declared with ``hello``:
 
 ``start``
     Starting a task in a project (``task.op`` ``new``) and the query
-    ``projects`` (:ref:`start-task`).
+    ``projects`` (:ref:`start-task`). An Inbox declares it too: another of
+    the owner's computers reads it from ``hello`` before it starts work
+    there (:ref:`run-on`).
 
 A device of 1.2, or a device of 1.3 that did not declare a feature,
 receives the answers of 1.2 unchanged.

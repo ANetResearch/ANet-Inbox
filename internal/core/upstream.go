@@ -82,6 +82,7 @@ func (c *Core) RemoveUpstream(aid string) error {
 		return err
 	}
 	c.st.Delete(upstreamDeclaredKey(aid))
+	c.st.Delete(upstreamInfoKey(aid))
 	c.forgetAcceptWork(aid)
 	if u.AllowedByUs && !c.needsPeer(aid) {
 		if err := c.node.RemovePeer(aid); err != nil {
@@ -165,6 +166,9 @@ func (c *Core) JoinUpstream(ctx context.Context, text string) (store.Upstream, e
 		return u, err
 	}
 	c.st.Set(upstreamDeclaredKey(p.AID), declaration(MemberFeatures))
+	if reply.Inbox.Contract != "" {
+		c.recordUpstreamInfo(p.AID, UpstreamInfo{Name: reply.Inbox.Name, Contract: reply.Inbox.Contract, Features: reply.Inbox.Features})
+	}
 	c.st.Audit(p.AID, "upstream_joined", map[string]any{"name": u.Name, "contract": reply.Inbox.Contract})
 	c.logf("joined the device group of the Inbox %s (%s)", u.Name, short(p.AID))
 	c.bumpPanel()
@@ -192,6 +196,9 @@ func (c *Core) HelloUpstream(ctx context.Context, aid string, features []string)
 	raw, err := c.call(ctx, aid, contract.CapQuery, contract.Query{Op: "hello", Contract: contract.Version, Features: feats, Limits: &lim})
 	if err == nil && !u.Peer {
 		c.st.Set(upstreamDeclaredKey(aid), declaration(feats))
+	}
+	if err == nil {
+		c.recordHello(aid, raw)
 	}
 	return raw, err
 }
@@ -613,6 +620,16 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 			state = "refused"
 		}
 		c.st.SetRemote(d.Device, d.Ref, state, string(observed))
+		if d.Kind == contract.KindTask && state != "delivered" {
+			reason := ack.Reason
+			switch {
+			case failed != "" && !permanent(failed):
+				reason = "unreachable"
+			case reason == "":
+				reason = "refused"
+			}
+			c.settleStarted(d, reason)
+		}
 		c.bumpPanel()
 		return
 	}
