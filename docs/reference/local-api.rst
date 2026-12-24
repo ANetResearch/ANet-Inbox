@@ -538,7 +538,7 @@ The computer's projects (``POST /v1/computers/projects``):
 
    {"computer": {"aid": "bafy…", "name": "Server", "via": "upstream",
                  "accept": false, "takes": true},
-    "version": "0.4.0", "contract": "1.3",
+    "version": "0.4.1", "contract": "1.3",
     "features": ["ask", "result", "status", "task", "start", "delegate"],
     "app": "anet-one",
     "projects": [{"id": "p-tasks", "name": "ANet Tasks", "tasks": true},
