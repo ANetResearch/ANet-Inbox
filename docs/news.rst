@@ -2,7 +2,7 @@
 Release notes
 =============
 
-0.4.1 (unreleased)
+0.4.1 (2026-12-24)
 ==================
 
 Ringing phones: the owner hears a finished or failed task, a request and
