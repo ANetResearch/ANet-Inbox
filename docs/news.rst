@@ -2,6 +2,51 @@
 Release notes
 =============
 
+0.4.1 (unreleased)
+==================
+
+Ringing phones: the owner hears a finished or failed task, a request and
+an agent that needs the owner at the computer on the phone, with the
+content sealed end to end, while away from the computer.
+
+* The feature ``ring`` (:ref:`ring`): a phone of 1.1 or later with
+  ``pull`` declares it with ``hello`` and the object ``ring`` (the ring
+  secret, the relay's URL and a sequence number). ``hello`` and ``sync``
+  report its state and a tag of the declaration; the secret appears in no
+  record, answer, audit entry or log. The contract version stays 1.3.
+* The ringer posts one sealed ring body (AES-256-GCM, padded to 1536
+  bytes, keys derived with HKDF-SHA256) per event to the relay over
+  HTTPS, with four workers, strict order per phone, retries until a
+  deadline and a queue that survives restarts (:ref:`ring-queue`). This
+  is the one exchange that does not travel through the anet daemon; the
+  relay's host must be the hub's host or one of the policy's
+  ``ring_hosts``, and a direct connection to a private or loopback
+  address is refused.
+* Routing (:ref:`phone-ring`): a result rings when its copy alerts; a
+  request rings at once when the owner is away, and later when an owner
+  present at creation leaves while it still waits; quiet hours hold it; an
+  agent that needs the owner rings at most once per task in ten minutes;
+  a request's close rings the other phones it rang. Texts, other notices
+  and progress never ring. At most 20 rings per phone in ten minutes. For
+  an armed phone a ring replaces the wake of its copy, which is sent after
+  all when the ring fails.
+* The policy gains ``phone_ring`` (default on) and ``ring_hosts``.
+* Presence: a phone that is rung counts as active for 75 seconds after its
+  report instead of 180; a report ``visible`` false ends the device's
+  waiting reads, and a waiting read that ends afterwards no longer makes
+  the device visible again.
+* ``StopFailure`` and ``finish_task`` report the terminal's idle time, and
+  the finish endpoints of the local interface take ``idle_s``, so that a
+  task finished or failed while the owner types alerts no phone. The
+  approval of a ``PowerShell`` command carries its command, as ``Bash``
+  does.
+* ``GET /v1/devices`` lists each phone's ring state; ``GET /v1/status``
+  and ``anet-inbox status`` count the ring entries by state.
+* Database migration 6 adds the tables ``ring`` and ``ringq``.
+* Cards, desktops and phones that do not declare ``ring`` receive exactly
+  what ANet Inbox 0.4.0 sent them; a test compares the two versions on a
+  fixed script.
+
 0.4.0 (2026-12-24)
 ==================
 

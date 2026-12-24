@@ -109,7 +109,9 @@ Tools
 ``finish_task``
     Finishes the current task with ``text`` and ``state`` (``done``,
     ``failed`` or ``cancelled``). Start the text with the outcome: a card
-    shows only its first 190 bytes.
+    shows only its first 190 bytes. From 0.4.1 the server adds the idle
+    time of the terminal, as for ``ask``, so that a task finished while the
+    owner types does not alert or ring a phone.
 
 ``next_task``
     Takes the next task from a device, waiting up to ``wait_s`` seconds

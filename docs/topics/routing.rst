@@ -234,6 +234,15 @@ Other switches
    * - ``phone_wake_every_s``
      - 120
      - The least seconds between two wakes of one phone (30–3600).
+   * - ``phone_ring``
+     - ``true``
+     - Ring phones that declared the feature ``ring`` through their push
+       relay (:ref:`phone-ring`). Off, no phone is rung and the phones'
+       reports read ``off``.
+   * - ``ring_hosts``
+     - ``[]``
+     - The host names a phone's ring URL may name, at most 16, lower-case
+       DNS names without port. Empty: the host of the hub the node uses.
    * - ``retention.content_days``
      - 30
      - Days the Inbox keeps messages, decided requests and ended tasks; 0
@@ -321,7 +330,11 @@ Presence (1.3)
 Devices of contract 1.3 with the feature ``presence`` report what the
 owner is looking at (:ref:`presence`); ANet One reports the same for the
 desktop. A device is *active* while it reported within the last 180
-seconds and was visible. For a notice, a text or a result about a task,
+seconds and was visible; a phone the Inbox rings (:ref:`phone-ring`) is
+active for 75 seconds after its report, so that a phone put away is not
+taken for a phone in use. A report ``visible`` false ends the device's
+waiting reads at once, and a waiting read that ends after it does not make
+the device visible again. For a notice, a text or a result about a task,
 after the switches above have decided which devices receive it and how:
 
 1. When an active device shows the task (its ``focus`` is the task, its
@@ -367,6 +380,50 @@ alert (priority 1 or 2), is queued for it:
 Cards, desktops, phones that receive calls and devices of contract 1.0
 are never woken. A failed wake is not repeated; the phone still fetches on
 its own schedule.
+
+For a phone the Inbox rings, a ring replaces the wake of each copy it
+announces, and the wake is sent after all when the ring ends without the
+relay accepting it (:ref:`phone-ring`).
+
+.. _phone-ring:
+
+Ringing phones
+==============
+
+A phone that declared the feature ``ring`` (ANet Inbox 0.4.1, :ref:`ring`)
+is *armed* while ``phone_ring`` is on, its declaration is valid and names
+one of the ring hosts, and its relay has not reported it unknown or
+without rings (then it is tried again an hour later). The Inbox rings an
+armed phone, that is, posts one sealed alert through its relay, for these
+events only; the copies and their priorities are those of every other
+device:
+
+* **A task finished or failed** (a task without a parent): when the copy
+  routed to the phone alerts. A result while the owner types at the
+  session's terminal (within ``away_after_s``) is silent and does not ring;
+  quiet hours and presence (above) silence it in the same way. A
+  cancelled task never rings.
+* **A request**: when the owner is away from the session's terminal, at
+  once. When the owner is present, the request reaches the devices as
+  before, and the Inbox checks each minute while it waits, first when
+  ``away_after_s`` has passed since the last input: once the owner counts
+  as away, the phone rings. A headless run counts as away. During quiet
+  hours with ``asks`` ``hold`` the ring waits for their end, and goes then
+  if the owner is away; with ``quiet`` there is no ring, with ``deliver``
+  it goes at once.
+* **The agent needs the owner at the computer** (a permission prompt at
+  the terminal, an idle prompt): when the owner is away, outside quiet
+  hours, at most once per task (or thread) in ten minutes, and not while a
+  request of the task that rang still waits.
+* **The close of a request that rang**, to every phone it rang except the
+  one that answered, so that the banner is replaced.
+
+Texts, other notices, status, progress and the results of subtasks never
+ring. A phone receives at most 20 rings in ten minutes (closes not
+counted); an event beyond that keeps its wake. A result or an attention
+ring is tried for 15 minutes, a request ring until the request expires
+(at most four hours), a close for 15 minutes; the rings of one phone go in
+order, and they survive a restart of the Inbox.
 
 .. _redaction:
 

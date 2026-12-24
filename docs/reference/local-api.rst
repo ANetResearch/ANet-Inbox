@@ -21,7 +21,9 @@ takes at most 16 MiB. A larger body is refused with status 413 and
    * - Endpoint
      - Purpose
    * - ``GET /v1/status``
-     - Node, devices, pending requests, delivery queue.
+     - Node, devices, pending requests, delivery queue, and ``rings``: the
+       ring entries of the last two days by state (``due``, ``check``,
+       ``sent``, ``dropped``, ``skipped``; :ref:`ring-queue`).
    * - ``POST /v1/notify``
      - Sends a notice: ``text``, ``title``, ``thread``, ``agent``, ``pri``,
        ``kind`` (``notice`` or ``text``).
@@ -49,12 +51,18 @@ takes at most 16 MiB. A larger body is refused with status 413 and
    * - ``POST /v1/tasks/progress``
      - Progress of a task.
    * - ``POST /v1/tasks/finish``
-     - Finishes a task.
+     - Finishes a task: ``id``, ``state``, ``text``, and ``idle_s`` (0.4.1;
+       seconds since the last input at the session's terminal, for the
+       decision whether the owner is away: a result while the owner types
+       reaches the devices without an alert and rings no phone).
    * - ``GET /v1/messages?thread=T&after=SEQ&limit=N&wait=S``
      - Messages, oldest first.
    * - ``GET /v1/devices``, ``POST /v1/devices``,
        ``POST /v1/devices/remove``
-     - The device group.
+     - The device group. From 0.4.1 each phone that declared the feature
+       ``ring`` lists ``ring``, its state as in the phone's report
+       (:ref:`ring`), and ``ring_at``, the time of that state; the ring
+       secret is never listed.
    * - ``POST /v1/pair``
      - Opens a pairing window: ``{"minutes": N}``.
    * - ``GET /v1/panel?since=SEQ&wait=S``
@@ -161,7 +169,8 @@ See :doc:`../topics/tasks`.
    * - ``POST /v1/agent/tasks/{id}/say``
      - ``text``, ``pri``.
    * - ``POST /v1/agent/tasks/{id}/finish``
-     - ``state``, ``text``, ``agent``.
+     - ``state``, ``text``, ``agent``, and ``idle_s`` (0.4.1) as for
+       ``POST /v1/tasks/finish``.
    * - ``GET /v1/agent/tasks/{id}/inbound?wait=S``
      - ``inputs`` (the owner's texts not yet taken), ``state``, ``ended``.
        Waits up to ``wait`` seconds (at most 600).

@@ -26,7 +26,7 @@ with the next ``sync`` acknowledges what it received, and entries returned
 without acknowledgement are returned again. Entries a device never fetches
 are removed after 30 days. A phone of this kind may be woken without
 content when a request or an alerting message waits for it
-(:ref:`phone-wake`).
+(:ref:`phone-wake`), or rung through its push relay (:ref:`ring-queue`).
 
 Sending
 =======
@@ -56,6 +56,37 @@ not yet sent are withdrawn. A close (the notice that a request was decided or
 expired) is retried for 10 minutes after the request's expiry at most: after
 that every device treats the request as expired by its own clock, and further
 attempts only add to the mailbox of a device that is not collecting it.
+
+.. _ring-queue:
+
+Rings
+=====
+
+The rings of phones that declared the feature ``ring`` (:ref:`ring`) have
+a queue of their own in the database, one entry per phone and event, apart
+from the delivery queue: a ring never delays a copy, and a copy never
+waits for a ring. Four workers post rings, one phone at a time each, so a
+slow relay does not hold up the rings of other phones; a phone's rings go
+strictly in order, an entry that waits for a retry holding up the later
+ones.
+
+* An entry waits for its time to be sent; a request made while the owner
+  is present, or held by quiet hours, waits to be checked instead, and is
+  checked again every minute while the owner stays present. Such entries
+  do not hold up the phone's other rings.
+* Each attempt seals the body anew. A failure of the network or the relay
+  is tried again after 2 s, 8 s, 30 s, 2 min and then every 5 minutes, a
+  rate limit after the relay's ``Retry-After``, until the entry's
+  deadline; then the entry is dropped.
+* An entry whose request has been decided, has expired or was withdrawn,
+  or whose phone is no longer armed, is skipped when its time comes.
+* A ring that replaced the wake of its copy sends that wake when it is
+  dropped or skipped.
+
+Ended entries are kept for two days, then removed. ``anet-inbox status``
+and ``GET /v1/status`` show the entries of the last two days by state;
+the log names each ring's kind, phone and outcome, never its content or
+the relay's address.
 
 Receipts
 ========

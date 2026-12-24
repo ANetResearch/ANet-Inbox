@@ -8,6 +8,9 @@ application and the desktop applications. Agents send notices, ask for
 decisions and receive tasks; devices show them, answer them and send new
 instructions. Every exchange travels between ANet nodes through the anet
 daemon, so devices and agents need no shared network and no open ports.
+The one exception is the ring of a phone (:ref:`ring`): a sealed alert
+that the Inbox posts over HTTPS to the phone's push relay, on a host the
+routing policy names, and that only the phone can open.
 
 The Inbox is a separate program beside the anet daemon. The daemon carries
 signed capability calls between nodes; the Inbox keeps the conversation,

@@ -288,7 +288,18 @@ in earlier versions), the devices receive its subject and its place,
 The turn ends with ``Stop``: its result is Claude's last message, at most
 1500 bytes; it alerts phones only while the owner is away from the
 terminal (:ref:`presence <claude-presence>`). ``StopFailure`` fails it with
-the error of the model service.
+the error of the model service; from 0.4.1 it reports the terminal's idle
+time as ``Stop`` does, so that a failure while the owner types alerts no
+phone. ``finish_task`` of the MCP server does the same.
+
+Phones that the Inbox rings (feature ``ring``, :ref:`phone-ring`) hear a
+finished or failed turn, a request and an agent that needs the owner at
+the computer only while the owner is away from this terminal. A request
+made while the owner is present rings the phone later, once the owner has
+been away for ``away_after_s`` and the request still waits. The command of
+a ``Bash`` or ``PowerShell`` approval travels with the request, so that a
+phone may offer to allow it from its banner when the request text is the
+whole command.
 A turn that was interrupted and never stopped ends silently when Claude
 Code reports that it waits for a prompt, if it was not yet shown; a turn
 already shown ends with the next ``Stop``. When the session ends, an open
