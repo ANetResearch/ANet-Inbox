@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-var update = flag.Bool("update", false, "rewrite the generated vectors (shape.json)")
+var update = flag.Bool("update", false, "rewrite the generated vectors (shape.json, the outputs of ring.json)")
 
 type namedReceiver struct {
 	Name string `json:"name"`

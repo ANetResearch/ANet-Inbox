@@ -178,6 +178,8 @@ type Hello struct {
 	Inbox  InboxInfo    `json:"inbox"`
 	Device store.Device `json:"device"`
 	Time   int64        `json:"time"`
+	// Feature ring: the device's ring state, only when it declared ring.
+	Ring *contract.RingReport `json:"ring,omitempty"`
 }
 
 // InboxInfo describes an Inbox to its devices.
@@ -382,6 +384,9 @@ type SyncReply struct {
 	Messages []json.RawMessage `json:"messages"`
 	Cursor   int64             `json:"cursor"`
 	More     bool              `json:"more"`
+	// Feature ring: the device's ring state, only when its declared
+	// features include ring.
+	Ring *contract.RingReport `json:"ring,omitempty"`
 }
 
 // sync gives a device the messages queued for it. A device that fetches

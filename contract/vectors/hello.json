@@ -1,6 +1,6 @@
 {
   "contract": "ANet Inbox contract 1.3",
-  "about": "Version negotiation with hello: the version in effect is the lower of the device's declared version and the Inbox's (contract.Agreed); the features of 1.2 count only at 1.2 or later, those of 1.3 only at 1.3 or later (contract.Honoured).",
+  "about": "Version negotiation with hello: the version in effect is the lower of the device's declared version and the Inbox's (contract.Agreed); the features of 1.2 count only at 1.2 or later, those of 1.3 only at 1.3 or later (contract.Honoured). The feature ring (ANet Inbox 0.4.1) counts at every version; an Inbox arms only a phone of 1.1 or later with pull, and an Inbox before 0.4.1 drops it.",
   "cases": [
     {"name": "1.2 device, 1.2 Inbox", "device": "1.2", "inbox": "1.2", "features": ["ask", "pull", "session", "transcript", "resume"],
      "agreed": "1.2", "honoured": ["ask", "pull", "session", "transcript", "resume"]},
@@ -23,6 +23,10 @@
     {"name": "member Inbox of 1.3 with delegate", "device": "1.3", "inbox": "1.3", "features": ["ask", "result", "status", "task", "question", "multi", "delegate"],
      "agreed": "1.3", "honoured": ["ask", "result", "status", "task", "question", "multi", "delegate"]},
     {"name": "later device, 1.3 Inbox", "device": "1.4", "inbox": "1.3", "features": ["live"],
-     "agreed": "1.3", "honoured": ["live"]}
+     "agreed": "1.3", "honoured": ["live"]},
+    {"name": "1.3 phone with ring, 1.3 Inbox (ANet Inbox 0.4.1)", "device": "1.3", "inbox": "1.3", "features": ["ask", "result", "pull", "session", "live", "presence", "ring"],
+     "agreed": "1.3", "honoured": ["ask", "result", "pull", "session", "live", "presence", "ring"]},
+    {"name": "1.1 phone with ring, 1.3 Inbox", "device": "1.1", "inbox": "1.3", "features": ["ask", "pull", "live", "ring"],
+     "agreed": "1.1", "honoured": ["ask", "pull", "ring"]}
   ]
 }

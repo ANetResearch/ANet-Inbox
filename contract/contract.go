@@ -38,6 +38,14 @@
 // own computers (task.op "delegate"). The features live, presence,
 // subtasks, start and delegate declare them (see live.go); a receiver of
 // 1.0 to 1.2 gets what it got before.
+//
+// ANet Inbox 0.4.1 adds the feature ring to contract 1.3, again only for
+// the devices that declare it: a phone that fetches its messages gives the
+// Inbox a ring secret of its own with hello (Query.Ring), and the Inbox
+// announces each result, request, close and attention notice the owner
+// should hear while away from the computer with a sealed ring through the
+// phone's push relay (see ring.go). The answers to hello and sync report
+// the phone's ring state. The contract version stays 1.3.
 package contract
 
 import "fmt"
@@ -92,6 +100,11 @@ const (
 	FeatMulti    = "multi"    // answers the form multi (several options)
 	FeatPull     = "pull"     // fetches its messages with inbox.query/1 "sync"; the Inbox does not call it
 
+	// ANet Inbox 0.4.1, at every contract version from 1.1: a phone with
+	// pull accepts rings through its push relay (hello's member ring, see
+	// ring.go).
+	FeatRing = "ring"
+
 	// Cards (firmware 0.6.0), declared by the program that registers them.
 	FeatQuiet         = "quiet"          // shows a request marked quiet without an alert
 	FeatQuestionVoice = "question.voice" // answers the form question with free text spoken on the device
@@ -111,7 +124,7 @@ const (
 
 // DeviceFeatures are the features a device may declare.
 var DeviceFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatContext, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
-	FeatQuiet, FeatQuestionVoice, FeatSession, FeatTranscript, FeatResume, FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate}
+	FeatQuiet, FeatQuestionVoice, FeatSession, FeatTranscript, FeatResume, FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate, FeatRing}
 
 // Device kinds.
 const (
@@ -481,7 +494,7 @@ type PairInbox struct {
 
 // InboxFeatures are the features an Inbox node implements.
 var InboxFeatures = []string{FeatAsk, FeatResult, FeatStatus, FeatRead, FeatVoice, FeatTask, FeatQuestion, FeatMulti, FeatPull,
-	FeatSession, FeatTranscript, FeatResume, FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate}
+	FeatSession, FeatTranscript, FeatResume, FeatLive, FeatPresence, FeatSubtasks, FeatStart, FeatDelegate, FeatRing}
 
 // Query is the argument object of inbox.query/1. Op selects the operation;
 // the other fields belong to the operations that name them.
@@ -519,6 +532,10 @@ type Query struct {
 	Features []string `json:"features,omitempty"`
 	Limits   *Limits  `json:"limits,omitempty"`
 	Name     string   `json:"name,omitempty"`
+	// Feature ring: the phone's ring declaration, from the device itself
+	// only. With ring among the features it arms the device; without
+	// ring, the Inbox deletes the declaration it holds.
+	Ring *RingDecl `json:"ring,omitempty"`
 }
 
 // AtLeast reports whether the contract version v ("1.1", "" for 1.0) is
