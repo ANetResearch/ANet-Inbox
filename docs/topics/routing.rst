@@ -242,7 +242,9 @@ Other switches
    * - ``ring_hosts``
      - ``[]``
      - The host names a phone's ring URL may name, at most 16, lower-case
-       DNS names without port. Empty: the host of the hub the node uses.
+       DNS names without port. Empty: the host of the hub the node uses,
+       read again every ten minutes (after 30 s while the node does not
+       report it).
    * - ``retention.content_days``
      - 30
      - Days the Inbox keeps messages, decided requests and ended tasks; 0
@@ -392,8 +394,12 @@ Ringing phones
 
 A phone that declared the feature ``ring`` (ANet Inbox 0.4.1, :ref:`ring`)
 is *armed* while ``phone_ring`` is on, its declaration is valid and names
-one of the ring hosts, and its relay has not reported it unknown or
-without rings (then it is tried again an hour later). The Inbox rings an
+one of the ring hosts, and its relay has not reported it unknown (until
+the phone declares again) or without rings (then it is tried again an
+hour later). A declaration whose host is no longer among the ring hosts
+(``ring_hosts`` changed, or the node reports another hub) is not rung
+and reads ``none`` in the phone's report, so that the phone declares
+again. The Inbox rings an
 armed phone, that is, posts one sealed alert through its relay, for these
 events only; the copies and their priorities are those of every other
 device:
@@ -414,7 +420,9 @@ device:
 * **The agent needs the owner at the computer** (a permission prompt at
   the terminal, an idle prompt): when the owner is away, outside quiet
   hours, at most once per task (or thread) in ten minutes, and not while a
-  request of the task that rang still waits.
+  request of the task that rang still waits. Presence (above) applies as
+  to every notice: nothing rings while a device shows the task, and only
+  the device active most recently may ring.
 * **The close of a request that rang**, to every phone it rang except the
   one that answered, so that the banner is replaced.
 

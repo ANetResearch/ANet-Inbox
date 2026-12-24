@@ -590,11 +590,29 @@ func TestRingStore(t *testing.T) {
 	if ok, _ := st.FinishRing(a1, RingDropped); ok {
 		t.Fatal("ended twice")
 	}
-	if c := st.RingCounts(); c[RingSent] != 1 || c[RingDue] != 1 || c[RingCheck] != 1 {
+	// An entry that ended stays ended: an update does not bring it back.
+	if ok, _ := st.UpdateRing(RingEntry{ID: a1, State: RingDue, DueAt: 1}); ok {
+		t.Fatal("an ended entry was updated")
+	}
+	if h, _, _ := st.HeadRing(a); h.ID == a1 {
+		t.Fatal("an ended entry is due again")
+	}
+	if ok, _ := st.UpdateRing(RingEntry{ID: b1, State: RingCheck, DueAt: 20, Wake: true}); !ok {
+		t.Fatal("an open entry was not updated")
+	}
+	if ok, wake, _ := st.EndRing(b1, RingSkipped); !ok || !wake {
+		t.Fatalf("end %v %v", ok, wake)
+	}
+	if ok, _, _ := st.EndRing(b1, RingDropped); ok {
+		t.Fatal("ended twice")
+	}
+	if ok, _ := st.UpdateRing(RingEntry{ID: b1, State: RingCheck, DueAt: 20}); ok {
+		t.Fatal("an ended entry was updated")
+	}
+	if c := st.RingCounts(); c[RingSent] != 1 || c[RingDue] != 1 || c[RingSkipped] != 1 {
 		t.Fatalf("counts %v", c)
 	}
-	_ = b1
-	if n, _ := st.PruneRings(Now() + 1); n != 1 {
+	if n, _ := st.PruneRings(Now() + 1); n != 2 {
 		t.Fatalf("pruned %d", n)
 	}
 	st.PutDevice(Device{AID: b, Kind: "phone", Name: "b"})

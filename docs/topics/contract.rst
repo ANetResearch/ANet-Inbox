@@ -541,7 +541,8 @@ when it holds none.
      - sync
      - No valid declaration is held, including one older than the device's
        latest ``hello`` (a ``hello`` made to an earlier version of the
-       Inbox).
+       Inbox), or the declaration's host is no longer among the ring hosts;
+       a new ``hello`` then reads ``bad_url``.
    * - ``unknown_ring``
      - sync
      - The relay does not know the ring token: the phone registers it with

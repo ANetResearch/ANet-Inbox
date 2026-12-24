@@ -1239,6 +1239,215 @@ func TestRingDevicesAndStatus(t *testing.T) {
 	_ = routing.Phone
 }
 
+// ------------------------------------------------------------- review follow-up
+
+// A declaration whose host is no longer among the ring hosts is not rung,
+// and every report says so: the phone declares again and learns bad_url.
+func TestRingHostNoLongerAllowed(t *testing.T) {
+	c, _, wl, clock := ringCore(t)
+	tag := contract.RingTag(ringSecret(1), ringURL)
+	phoneRing := func() string {
+		list, err := c.DevicesWithRing()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range list {
+			if d.AID == phone13AID {
+				return d.Ring
+			}
+		}
+		return "?"
+	}
+	notRung := func(what string) {
+		t.Helper()
+		tk := agentTask(t, c, what)
+		c.Finish(tk.ID, "done", "Done.", "")
+		m := lastMsg(t, c, phone13AID)
+		if _, ok := ringOf(t, c, phone13AID, m.ID); ok || wl.for_(phone13AID, m.ID) != 1 {
+			t.Fatalf("%s: rang, or no wake: %v", what, wl.list)
+		}
+	}
+	// The owner's ring_hosts no longer name the relay's host.
+	patch(t, c, `{"ring_hosts": ["other.example.org"]}`)
+	if r := syncReport(t, c, phone13AID); r == nil || r.State != contract.RingNone || r.Tag != "" {
+		t.Fatalf("after ring_hosts changed %+v", r)
+	}
+	if st := phoneRing(); st != contract.RingNone {
+		t.Fatalf("devices: %s", st)
+	}
+	notRung("Policy")
+	*clock += 10
+	if r := ringHello(t, c, phone13AID, ringSecret(1), ringURL, 2000); r.State != contract.RingBadURL || r.Tag != "" {
+		t.Fatalf("declared again %+v", r)
+	}
+	// The default hosts again, and a new declaration.
+	patch(t, c, `{"ring_hosts": []}`)
+	*clock += 10
+	if r := ringHello(t, c, phone13AID, ringSecret(1), ringURL, 3000); r.State != contract.RingArmed || r.Tag != tag {
+		t.Fatalf("armed again %+v", r)
+	}
+	// The node reports another hub (ring_hosts empty, the default).
+	c.rg.hubURL = func() (string, error) { return "https://hub2.example.org", nil }
+	*clock += hubHostTTL
+	if r := syncReport(t, c, phone13AID); r.State != contract.RingNone || r.Tag != "" {
+		t.Fatalf("after the hub changed %+v", r)
+	}
+	if st := phoneRing(); st != contract.RingNone {
+		t.Fatalf("devices: %s", st)
+	}
+	notRung("Hub")
+	// Back to the hub declared: the declaration held is armed again.
+	c.rg.hubURL = func() (string, error) { return "https://hub.example.org", nil }
+	*clock += hubHostTTL
+	if r := syncReport(t, c, phone13AID); r.State != contract.RingArmed || r.Tag != tag {
+		t.Fatalf("hub back %+v", r)
+	}
+	if st := phoneRing(); st != contract.RingArmed {
+		t.Fatalf("devices: %s", st)
+	}
+}
+
+// An entry that ended on another goroutine (the request closed) stays
+// ended, and its wake goes once, whichever comes first.
+func TestRingEndedDuringCheckOrAttempt(t *testing.T) {
+	c, relay, wl, clock := ringCore(t)
+	c.SetLocation(zoneFor(*clock, 23))
+	patch(t, c, `{"quiet":{"phone":{"on":true,"from":"22:00","to":"23:59","asks":"hold"}}}`)
+	held := func(text string) store.RingEntry {
+		t.Helper()
+		a, err := c.CreateAsk(AskRequest{Text: text, Risk: 1, Thread: "claude:proj", Source: "hook:claude", TTL: 86400})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, ok := ringOf(t, c, phone13AID, a.Msg.ID)
+		if !ok || e.State != store.RingCheck || !e.Wake {
+			t.Fatalf("held %+v", e)
+		}
+		return e
+	}
+	d := device(t, c, phone13AID)
+	e1, e2 := held("Bash: make"), held("Bash: make docs")
+	*clock = e1.DueAt
+	c.ReportPresence(true, 600)
+	// Ended first, then the check (with what it read before) goes on.
+	c.endRing(e1, store.RingSkipped, "the request closed")
+	c.ringCheck(d, e1)
+	if e, _ := ringOf(t, c, phone13AID, e1.Msg); e.State != store.RingSkipped || wl.for_(phone13AID, e1.Msg) != 1 {
+		t.Fatalf("ended, then checked: %+v, wakes %v", e, wl.list)
+	}
+	// The check first (it sends the wake it held), then the end.
+	c.ringCheck(d, e2)
+	c.endRing(e2, store.RingSkipped, "the request closed")
+	if e, _ := ringOf(t, c, phone13AID, e2.Msg); e.State != store.RingSkipped || wl.for_(phone13AID, e2.Msg) != 1 {
+		t.Fatalf("checked, then ended: %+v, wakes %v", e, wl.list)
+	}
+	c.ReportPresence(false, 0)
+	// An attempt that fails while the entry ends does not bring it back.
+	patch(t, c, `{"quiet":{"phone":{"on":false}}}`)
+	a3, _ := c.CreateAsk(AskRequest{Text: "Bash: ls", Risk: 1, Thread: "claude:proj", Source: "hook:claude"})
+	e3, ok := ringOf(t, c, phone13AID, a3.Msg.ID)
+	if !ok || e3.State != store.RingDue || !e3.Wake {
+		t.Fatalf("due %+v", e3)
+	}
+	relay.reply = func(n int, call contract.RingCall) ring.Result {
+		c.endRing(e3, store.RingSkipped, "the request closed")
+		return ring.Result{Kind: ring.Retry}
+	}
+	if c.ringAttempt(t.Context(), d, e3) {
+		t.Fatal("the next entry followed a retry")
+	}
+	if e, _ := ringOf(t, c, phone13AID, e3.Msg); e.State != store.RingSkipped || e.Tries != 0 || wl.for_(phone13AID, e3.Msg) != 1 {
+		t.Fatalf("after the retry: %+v, wakes %v", e, wl.list)
+	}
+}
+
+// The attention ring of a task shown follows presence like every notice:
+// nothing rings while a device shows the task, and only the device active
+// most recently may ring.
+func TestRingAttentionPresence(t *testing.T) {
+	c, _, _, clock := ringCore(t)
+	addDevice(t, c, phoneAID, contract.DevicePhone, "iPhone", phone13...)
+	c.st.Declare(phoneAID, "1.3", phone13, contract.DefaultLimits(contract.DevicePhone), 2, "")
+	tr, _ := c.Turn(Turn{Event: "start", Source: "hook:claude", SourceRef: "sess-p", Thread: "claude:shown", Agent: "Claude Code", Title: "Refactor the parser"})
+	c.promote(tr.Task)
+	sa := Turn{Event: "attention", Source: "hook:claude", SourceRef: "sess-p", Thread: "claude:shown", Agent: "Claude Code", Text: "Approve the edit at the terminal"}
+	attention := func() int {
+		n := 0
+		for _, e := range rings(t, c, phone13AID) {
+			if e.Kind == "attention" && e.Ref == tr.Task.ID {
+				n++
+			}
+		}
+		return n
+	}
+	// The phone shows the task.
+	c.Presence(device(t, c, phone13AID), contract.Query{Op: "presence", Focus: tr.Task.ID})
+	c.Turn(sa)
+	if n := attention(); n != 0 {
+		t.Fatal("rang a phone that shows the task")
+	}
+	// Another device is active more recently.
+	c.Presence(device(t, c, phone13AID), contract.Query{Op: "presence"})
+	*clock += 10
+	c.Presence(device(t, c, phoneAID), contract.Query{Op: "presence"})
+	c.Turn(sa)
+	if n := attention(); n != 0 {
+		t.Fatal("rang a phone that is not the device active most recently")
+	}
+	// No device active: it rings.
+	*clock += contract.PresenceActiveS + 1
+	c.Turn(sa)
+	if n := attention(); n != 1 {
+		t.Fatalf("attention rings %d", n)
+	}
+}
+
+// The hub's host: read again after ten minutes, after 30 s when a read
+// failed or gave no host; a host once read stays until another is read.
+func TestRingHubHost(t *testing.T) {
+	c := newCore(t)
+	clock := goldenT0
+	at(t, &clock)
+	calls := 0
+	raw, fail := "https://Hub.example.org/", error(nil)
+	c.rg.hubURL = func() (string, error) { calls++; return raw, fail }
+	check := func(want string, n int) {
+		t.Helper()
+		if h := c.hubHost(); h != want || calls != n {
+			t.Fatalf("host %q after %d reads, want %q after %d", h, calls, want, n)
+		}
+	}
+	check("hub.example.org", 1)
+	clock += hubHostTTL - 1
+	check("hub.example.org", 1)
+	clock++
+	fail = fmt.Errorf("node down")
+	check("hub.example.org", 2) // failed: the host stays
+	clock += hubHostRetry - 1
+	check("hub.example.org", 2)
+	clock++
+	check("hub.example.org", 3)
+	fail, raw = nil, ""
+	clock += hubHostRetry
+	check("hub.example.org", 4) // a status without a hub URL: the host stays
+	raw = "https://hub2.example.org"
+	clock += hubHostRetry
+	check("hub2.example.org", 5)
+	clock += hubHostRetry
+	check("hub2.example.org", 5) // known again: ten minutes
+	// Never known: "" and read again after 30 s.
+	c2 := newCore(t)
+	n2 := 0
+	c2.rg.hubURL = func() (string, error) { n2++; return "", nil }
+	if c2.hubHost() != "" || n2 != 1 {
+		t.Fatal("unknown hub")
+	}
+	clock += hubHostRetry
+	if c2.hubHost() != "" || n2 != 2 {
+		t.Fatalf("reads %d", n2)
+	}
+}
+
 // goldenArmed checks, at the end of the golden script with phone 13
 // armed, that the phone was rung.
 func goldenArmed(t *testing.T) func(*Core) {

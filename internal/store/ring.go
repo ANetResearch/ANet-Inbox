@@ -307,10 +307,30 @@ func (s *Store) RingsSent(ref string) ([]string, error) {
 	return out, err
 }
 
-// UpdateRing writes an entry's state, time, attempts and wake mark.
-func (s *Store) UpdateRing(e RingEntry) error {
-	_, err := s.db.Exec(`UPDATE ringq SET state=?, due_at=?, tries=?, wake=? WHERE id=?`, e.State, e.DueAt, e.Tries, b2i(e.Wake), e.ID)
-	return err
+// UpdateRing writes the state (due or check), time, attempts and wake mark
+// of an entry still open; it reports false when the entry had already
+// ended, which it leaves as it is.
+func (s *Store) UpdateRing(e RingEntry) (bool, error) {
+	res, err := s.db.Exec(`UPDATE ringq SET state=?, due_at=?, tries=?, wake=? WHERE id=? AND state IN ('due','check')`, e.State, e.DueAt, e.Tries, b2i(e.Wake), e.ID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// EndRing ends an open entry like FinishRing and returns its wake mark as
+// stored when it ended.
+func (s *Store) EndRing(id int64, state string) (ended, wake bool, err error) {
+	var w int
+	err = s.db.QueryRow(`UPDATE ringq SET state=? WHERE id=? AND state IN ('due','check') RETURNING wake`, state, id).Scan(&w)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, w != 0, nil
 }
 
 // FinishRing ends an entry (sent, dropped, skipped); it reports false when

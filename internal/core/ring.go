@@ -66,10 +66,11 @@ type ringer struct {
 	rnd  io.Reader // nonces; nil: crypto/rand
 	opts ring.Options
 
-	hubMu  sync.Mutex
-	hub    string // the host of the node's hub, as last read
-	hubAt  int64
-	hubURL func() (string, error) // the node's hub URL; tests replace it
+	hubMu   sync.Mutex
+	hub     string // the host of the node's hub, as last read
+	hubAt   int64
+	hubFail bool                   // the last read failed: it is retried after hubHostRetry
+	hubURL  func() (string, error) // the node's hub URL; tests replace it
 }
 
 func newRinger() ringer {
@@ -174,13 +175,16 @@ func (c *Core) ringHosts(pol routing.Policy) []string {
 }
 
 // hubHost is the host of the hub the node reports, read again every ten
-// minutes; "" while the node does not report it.
+// minutes, and after 30 s when the last read failed or gave no host; ""
+// while the node has never reported it. A host once read stays until the
+// node reports another: a failed read, or a status without a hub URL,
+// keeps it.
 func (c *Core) hubHost() string {
 	c.rg.hubMu.Lock()
 	defer c.rg.hubMu.Unlock()
 	t := now()
 	ttl := int64(hubHostTTL)
-	if c.rg.hub == "" {
+	if c.rg.hubFail {
 		ttl = hubHostRetry
 	}
 	if c.rg.hubAt != 0 && t-c.rg.hubAt < ttl {
@@ -195,9 +199,14 @@ func (c *Core) hubHost() string {
 	}
 	raw, err := get()
 	c.rg.hubAt = t
+	h := ""
 	if err == nil {
-		c.rg.hub = hostOf(raw)
-	} // otherwise the host read before stays until the node answers again
+		h = hostOf(raw)
+	}
+	c.rg.hubFail = h == ""
+	if h != "" {
+		c.rg.hub = h
+	}
 	return c.rg.hub
 }
 
@@ -276,14 +285,21 @@ func (c *Core) armedRings(devs []store.Device, pol routing.Policy) map[string]st
 
 // RingState is the ring state of a device as the Inbox's reports and the
 // local interface give it, with the tag of its valid declaration ("" for
-// none) and when the relay last reported on it.
+// none) and when the relay last reported on it. A declaration whose host
+// is no longer among the ring hosts (the policy's ring_hosts changed, or
+// the node reports another hub) is not rung, and reads none: the phone
+// declares again and learns bad_url from the answer.
 func (c *Core) RingState(d store.Device) (state, tag string, at int64) {
 	row, ok, _ := c.st.Ring(d.AID)
 	if !ringValid(d, row, ok) {
 		return contract.RingNone, "", 0
 	}
-	if !c.Policy().PhoneRing {
+	pol := c.Policy()
+	if !pol.PhoneRing {
 		return contract.RingOff, row.Tag, row.StateAt
+	}
+	if !c.ringHostOK(pol, row.URL) {
+		return contract.RingNone, "", 0
 	}
 	return row.State, row.Tag, row.StateAt
 }
@@ -506,8 +522,14 @@ func (c *Core) ringAttention(t store.Task, tr Turn) {
 	ev.Pri = contract.PriUrgent
 	at := time.Unix(now(), 0).In(c.loc)
 	attn := &ringAttn{key: t.ID, task: t.ID}
+	// Presence as for every notice: when a device shows the task, nothing
+	// rings; otherwise only the device active most recently may ring.
+	showing, target := c.presenceRoute(m, armed)
+	if showing {
+		return
+	}
 	for _, d := range devs {
-		if _, ok := armed[d.AID]; !ok {
+		if _, ok := armed[d.AID]; !ok || (target != "" && d.AID != target) {
 			continue
 		}
 		r := pol.Route(ev, routeDevice(d), at)
@@ -658,12 +680,14 @@ func (c *Core) ringCheck(d store.Device, e store.RingEntry) {
 		c.st.UpdateRing(e)
 		return
 	}
-	if e.Wake {
-		c.ringWake(d, e)
-		e.Wake = false
-	}
+	held := e.Wake
+	e.Wake = false
 	e.DueAt = now() + ringCheckEvery
-	c.st.UpdateRing(e)
+	// The wake held back goes only when the entry is still open: an entry
+	// that ended meanwhile (the request closed) sent its wake already.
+	if ok, _ := c.st.UpdateRing(e); ok && held {
+		c.ringWake(d, e)
+	}
 }
 
 // awayNow decides presence for an entry when it is checked: a headless
@@ -772,20 +796,23 @@ func (c *Core) ringAttempt(ctx context.Context, d store.Device, e store.RingEntr
 	}
 	e.Tries++
 	e.DueAt = next
-	c.st.UpdateRing(e)
+	if ok, _ := c.st.UpdateRing(e); !ok {
+		return false // the entry ended meanwhile (the request closed)
+	}
 	c.logf("ring %s to %s: %s; again in %d s", e.Kind, short(d.AID), why, delay)
 	return false
 }
 
 // endRing ends an entry that did not reach the relay (dropped, skipped),
-// and sends the wake the ring replaced.
+// and sends the wake the ring replaced, as stored when the entry ended (a
+// check may have sent it already).
 func (c *Core) endRing(e store.RingEntry, state, why string) {
-	ok, err := c.st.FinishRing(e.ID, state)
+	ok, wake, err := c.st.EndRing(e.ID, state)
 	if err != nil || !ok {
 		return
 	}
 	c.logf("ring %s to %s: %s, %s", e.Kind, short(e.Device), state, why)
-	if !e.Wake {
+	if !wake {
 		return
 	}
 	if d, ok, _ := c.st.Device(e.Device); ok {
