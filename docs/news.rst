@@ -2,7 +2,7 @@
 Release notes
 =============
 
-0.4.0 (unreleased)
+0.4.0 (2026-12-24)
 ==================
 
 Contract 1.3: live sessions, presence, subtasks, starting work in a
