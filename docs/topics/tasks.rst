@@ -210,7 +210,13 @@ the application unchanged. The local interface has two endpoints for this,
 * Only a computer whose Inbox this one joined (``via`` ``upstream`` in
   ``GET /v1/computers``) is reached this way. A computer that joined this
   Inbox is refused with ``not_supported``, and a collaborator's computer
-  with ``not_owner``.
+  with ``not_owner``. Two computers may each join the other's Inbox; each
+  then reaches the other. Each is then both an upstream and a desktop of
+  the other, and what only a device sends (a task started there, its
+  cancellation, an answer to a request) is taken from the desktop.
+* A computer is named by its AID or by its name. The owner's computers
+  are matched first; a name that two of them have is refused with
+  ``ambiguous_computer``.
 * Whether the other computer starts work in projects is read from its
   answer to ``hello``: contract 1.3 and the feature ``start``. An older
   Inbox is refused with ``not_supported`` before anything is sent, so that
@@ -221,10 +227,22 @@ the application unchanged. The local interface has two endpoints for this,
 * The task is sent at once and the answer waits up to 20 seconds. When the
   other computer does not answer in time, the message goes through the
   delivery queue under the same id, which the other computer accepts only
-  once; its later answer is recorded in the mirror.
+  once; its later answer is recorded in the mirror. The application may
+  give the id itself and repeat a request whose answer it did not get;
+  nothing is sent twice. A request that ends before the task is sent
+  sends nothing.
+* A refusal that cannot change when repeated (the computer's code, or a
+  permanent refusal by its node) is reported as ``refused`` with that
+  code, never as ``queued``. A computer that refuses ``task.op`` ``new``
+  as unknown (``bad_task``, an older Inbox) is asked with ``hello`` again
+  before the next start.
 * The task appears in the mirror at once (state ``queued``) with its title,
   and follows the other computer's reports from then on. A refusal ends it
-  as ``failed`` with the reason.
+  as ``failed``; its result is a sentence in the Inbox's language ("The
+  project is not available on Server."), not the code.
+* Run on is the owner's own action. Agents do not start tasks this way;
+  they delegate (:ref:`delegation`), which keeps the switch *accept work
+  from agents on* and the rule of one hop.
 
 .. _delegation:
 

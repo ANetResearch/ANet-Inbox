@@ -482,7 +482,8 @@ Computers and delegations (1.3)
      - *Run on*: the projects of a computer whose Inbox this one joined,
        answered by that computer: ``{"computer": NAME_OR_AID}``. Answers
        the computer's projects (below). Refusals ``unknown_computer``,
-       ``not_owner`` (a collaborator's computer), ``not_supported`` (a
+       ``ambiguous_computer``, ``not_owner`` (a collaborator's computer,
+       when no computer of the owner's has the name), ``not_supported`` (a
        computer that joined this Inbox, or an Inbox older than 0.4, which
        does not declare contract 1.3 with ``start``), ``timeout`` and
        ``unreachable`` (the computer did not answer within 20 seconds),
@@ -491,11 +492,15 @@ Computers and delegations (1.3)
      - *Run on*: starts a task on that computer with ``task.op`` ``new``
        (body below). Answers the start (below), whose ``state`` is
        ``accepted``, ``refused`` (with the computer's ``reason``) or
-       ``queued``. Refusals made here: those of ``POST
-       /v1/computers/projects``, ``bad_text`` (empty, or over 4,000
-       characters), ``bad_project``, ``bad_role`` (not a key of at most 64
-       characters of ``[A-Za-z0-9._:-]``), ``too_large`` (the message over
-       16 KiB).
+       ``queued``. A repeated ``id`` answers the outcome known here and
+       sends nothing. Refusals made here: those of ``POST
+       /v1/computers/projects``, ``ambiguous_computer`` (two of the
+       owner's computers have the name; give the AID), ``bad_text``
+       (empty, or over 4,000 characters), ``bad_id``, ``bad_project``,
+       ``bad_role`` (not a key of at most 64 characters of
+       ``[A-Za-z0-9._:-]``), ``too_large`` (the message over 16 KiB),
+       ``cancelled`` (the request ended before the task was sent; nothing
+       was sent).
    * - ``POST /v1/delegations``
      - Delegates a subtask (body below). Answers the delegation, state
        ``sent``. A repeated ``id`` answers the existing delegation and
@@ -540,18 +545,26 @@ The body of ``POST /v1/computers/tasks``:
 
 .. code-block:: json
 
-   {"computer": "Server", "text": "Fix the broken link on the home page",
+   {"id": "m-r7q2xw7d4ha5zek3m", "computer": "Server",
+    "text": "Fix the broken link on the home page",
     "project": "p-web", "role": "writer", "title": "Broken link"}
 
-``project`` and ``role`` are optional keys from the computer's projects
-(without ``project`` the task runs in its folder *ANet Tasks*); ``title``
-is optional and defaults to the text's first line. The answer:
+``id`` is optional: the caller's id for the start (at most 23 characters
+of ``[A-Za-z0-9._:-]``), which becomes the message's and the task's id. A
+caller that did not get an answer (its own deadline passed, or the Inbox
+restarted) repeats the request with the same ``id``; the task is then not
+sent again, and the answer is the outcome known here. Without ``id`` the
+Inbox chooses one. ``project`` and ``role`` are optional keys from the
+computer's projects (without ``project`` the task runs in its folder *ANet
+Tasks*); ``title`` is optional and defaults to the text's first line. The
+answer:
 
 .. code-block:: json
 
    {"id": "m-8f2k4w0q1z", "computer": {"aid": "bafy…", "name": "Server",
     "via": "upstream", "accept": false, "takes": true},
-    "state": "refused", "reason": "unknown_project"}
+    "state": "refused", "reason": "unknown_project",
+    "message": "The project is not available on Server."}
 
 ``id`` is the message's id, which is also the task's id on the other
 computer and in the mirror (``GET /v1/upstreams/{aid}/tasks/{id}``).
@@ -560,7 +573,26 @@ computer and in the mirror (``GET /v1/upstreams/{aid}/tasks/{id}``).
 ``unknown_role``, ``not_owner``, or the node's reason) or ``queued`` (the
 computer did not answer within 20 seconds: the message goes through the
 delivery queue, the computer starts the task once, and its answer is
-recorded in the mirror; ``message`` says why). See :ref:`run-on`.
+recorded in the mirror). ``message`` is a short explanation in English for
+display; an application shows its own sentence for ``reason``. Once the
+task is recorded here, the Inbox waits for the computer's answer even if
+the caller leaves, so the outcome is always recorded. A refused task ends
+in the mirror as ``failed``, and its result is a sentence in the Inbox's
+language, such as "The project is not available on Server.", never the
+code. See :ref:`run-on`.
+
+.. important::
+
+   ``POST /v1/computers/tasks`` acts for the owner: the other computer
+   takes the task as one started by the owner at one of its desktops. Only
+   the owner's own action in the owner's application calls it. It is not
+   offered to agents as a tool, and an application does not call it for
+   work an agent asks for; agents hand work to another computer with
+   ``POST /v1/delegations`` (``task.op`` ``delegate``), which that computer
+   accepts only where the owner turned on *accept work from agents on*
+   this computer, and only for one hop. Like every endpoint of the local
+   interface, it relies on the socket being reachable only by the owner's
+   own account.
 
 The body of ``POST /v1/delegations``:
 

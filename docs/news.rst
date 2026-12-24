@@ -42,7 +42,11 @@ project and delegation between the owner's computers.
   computer whose Inbox this one joined and starts a task there (``POST
   /v1/computers/projects``, ``POST /v1/computers/tasks``), with the same
   query and message a device uses; computers of 1.2 or older are refused
-  with ``not_supported`` before anything is sent.
+  with ``not_supported`` before anything is sent. A start takes the
+  caller's ``id``, so a repeated request sends nothing twice; a refused
+  task's result is a sentence, not a code. Two computers that each joined
+  the other's Inbox reach each other: a task started there, its
+  cancellation and an answer to a request are taken from the desktop.
 * Delegation (:ref:`delegation`): ``task.op`` ``delegate`` between the
   owner's computers, accepted only where the owner turned on *accept work
   from agents on* the sending computer (``anet-inbox computers``; turned

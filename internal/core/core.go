@@ -35,6 +35,9 @@ type Core struct {
 	Version  string
 	Writer   bool // the Inbox is the writer of the node's service declarations
 	nodeName string
+	// RunOnBudget bounds a read of another computer's projects or a start
+	// there (Run on), hello included; zero means 20 seconds.
+	RunOnBudget time.Duration
 
 	mu       sync.Mutex
 	panelSeq int64         // bumped whenever the panel changes
@@ -122,11 +125,15 @@ func now() int64 { return store.Now() }
 
 // Error is a refusal with a contract reason code.
 type Error struct {
-	Code string
-	Msg  string
+	Code  string
+	Msg   string
+	cause error // the failure behind it, when there is one (a node error)
 }
 
 func (e *Error) Error() string { return e.Code + ": " + e.Msg }
+
+// Unwrap gives the failure behind the refusal, if any.
+func (e *Error) Unwrap() error { return e.cause }
 
 func fail(code, format string, args ...any) error {
 	return &Error{Code: code, Msg: fmt.Sprintf(format, args...)}
@@ -781,7 +788,7 @@ func (c *Core) Receive(caller string, m contract.Message, files []IncomingFile) 
 	if !contract.KnownKind(m.Kind) {
 		m.Kind = contract.KindText
 	}
-	if u, ok, _ := c.st.Upstream(caller); ok {
+	if u, ok, _ := c.st.Upstream(caller); ok && !c.asOwnerDevice(u, m) {
 		return c.fromUpstream(u, m)
 	}
 	d, owner, err := c.st.Device(caller)

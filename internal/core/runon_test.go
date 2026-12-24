@@ -3,6 +3,10 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -136,7 +140,7 @@ func TestRunOnQueued(t *testing.T) {
 	ack, _ := json.Marshal(contract.Ack{ID: out.ID, State: "delivered", Task: "refused", Reason: contract.ReasonUnknownProject})
 	c.settleUpstream(ds[0], ack, "")
 	rt, _, _ = c.st.RemoteTask(upAID, out.ID)
-	if rt.State != "failed" || !strings.Contains(rt.Result, contract.ReasonUnknownProject) {
+	if rt.State != "failed" || rt.Result != "The project is not available on Server." {
 		t.Fatalf("after the refusal %+v", rt)
 	}
 	if r, _, _ := c.st.Remote(upAID, out.ID); r.State != "refused" {
@@ -153,8 +157,14 @@ func TestRunOnQueued(t *testing.T) {
 	// A third one is never delivered.
 	out3, _ := c.StartOnComputer(ctx, ComputerTaskRequest{Computer: "Server", Text: "Tidy up"})
 	c.settleUpstream(store.Delivery{Device: upAID, MsgID: out3.ID, Kind: contract.KindTask, Ref: out3.ID}, nil, "connection refused")
-	if rt, _, _ := c.st.RemoteTask(upAID, out3.ID); rt.State != "failed" || !strings.Contains(rt.Result, "unreachable") {
+	if rt, _, _ := c.st.RemoteTask(upAID, out3.ID); rt.State != "failed" || rt.Result != "The task did not reach Server: the computer is not responding." {
 		t.Fatalf("undelivered %+v", rt)
+	}
+	// A fourth one fails for good with a node's reason: its code is kept.
+	out4, _ := c.StartOnComputer(ctx, ComputerTaskRequest{Computer: "Server", Text: "Deploy"})
+	c.settleUpstream(store.Delivery{Device: upAID, MsgID: out4.ID, Kind: contract.KindTask, Ref: out4.ID}, nil, "capability_not_public")
+	if again, _ := c.StartOnComputer(ctx, ComputerTaskRequest{ID: out4.ID, Computer: "Server", Text: "Deploy"}); again.State != "refused" || again.Reason != "capability_not_public" {
+		t.Fatalf("kept code %+v", again)
 	}
 }
 
@@ -176,5 +186,177 @@ func TestStartWithTitle(t *testing.T) {
 	}
 	if tk := mustTask(t, c, "n-t2"); tk.Title != "Update the notes" {
 		t.Fatalf("task %+v", tk)
+	}
+}
+
+// TestRunOnNames: the owner's computers are found before a collaborator's
+// of the same name; a name two of the owner's computers have is refused as
+// ambiguous, and each is still found by its AID.
+func TestRunOnNames(t *testing.T) {
+	c := newCore(t)
+	c.AddUpstream(upAID, "Server", false)
+	c.AddUpstream(peerUpAID, "Server", true)
+	if x, err := c.runOnComputer("server"); err != nil || x.AID != upAID {
+		t.Fatalf("owner's Server: %+v %v", x, err)
+	}
+	if _, err := c.runOnComputer(peerUpAID); code(err) != contract.ReasonNotOwner {
+		t.Fatalf("collaborator's by AID: %v", err)
+	}
+	addDevice(t, c, memberAID, contract.DeviceDesktop, "Server", "ask", "task")
+	if _, err := c.runOnComputer("Server"); code(err) != "ambiguous_computer" {
+		t.Fatalf("two of the owner's computers: %v", err)
+	}
+	if x, err := c.runOnComputer(upAID); err != nil || x.AID != upAID {
+		t.Fatalf("by AID: %+v %v", x, err)
+	}
+	if _, err := c.runOnComputer(memberAID); code(err) != "not_supported" {
+		t.Fatalf("member by AID: %v", err)
+	}
+}
+
+// TestRunOnRepeat: a start repeated with the caller's id starts nothing
+// new and gives the outcome known here; a caller that has left gets
+// nothing sent; an id of another message is refused.
+func TestRunOnRepeat(t *testing.T) {
+	c := newCore(t)
+	ctx := context.Background()
+	c.AddUpstream(upAID, "Server", false)
+	knownInfo(c, "1.3", contract.InboxFeatures...)
+	r := ComputerTaskRequest{ID: "r-1", Computer: "Server", Text: "Build the site", Project: "p-web"}
+	out, err := c.StartOnComputer(ctx, r)
+	if err != nil || out.State != "queued" || out.ID != "r-1" || strings.Contains(out.Message, "a2a") || strings.Contains(out.Message, "modules") {
+		t.Fatalf("start %+v %v", out, err)
+	}
+	again, err := c.StartOnComputer(ctx, r)
+	if err != nil || again.State != "queued" || again.ID != "r-1" {
+		t.Fatalf("repeated %+v %v", again, err)
+	}
+	if ds, _ := c.st.DeliveriesTo(upAID); len(ds) != 1 {
+		t.Fatalf("outbox %+v", ds)
+	}
+	ack, _ := json.Marshal(contract.Ack{ID: "r-1", State: "delivered", Task: "accepted", TaskID: "r-1"})
+	c.settleUpstream(store.Delivery{Device: upAID, MsgID: "r-1", Kind: contract.KindTask, Ref: "r-1"}, ack, "")
+	if again, _ = c.StartOnComputer(ctx, r); again.State != "accepted" {
+		t.Fatalf("after acceptance %+v", again)
+	}
+	if _, err := c.StartOnComputer(ctx, ComputerTaskRequest{ID: "not a token", Computer: "Server", Text: "x"}); code(err) != "bad_id" {
+		t.Fatalf("bad id: %v", err)
+	}
+	c.st.PutRemote(upAID, contract.Message{ID: "n-9", Kind: contract.KindText, At: now(), Text: "hi"}, "new")
+	if _, err := c.StartOnComputer(ctx, ComputerTaskRequest{ID: "n-9", Computer: "Server", Text: "x"}); code(err) != "bad_id" {
+		t.Fatalf("id of another message: %v", err)
+	}
+
+	// The caller left before the task was sent: nothing is recorded or sent.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := c.StartOnComputer(gone, ComputerTaskRequest{ID: "r-2", Computer: "Server", Text: "Deploy"}); code(err) != "cancelled" {
+		t.Fatalf("cancelled: %v", err)
+	}
+	if _, ok, _ := c.st.Remote(upAID, "r-2"); ok {
+		t.Fatal("a cancelled start was recorded")
+	}
+	if _, ok, _ := c.st.RemoteTask(upAID, "r-2"); ok {
+		t.Fatal("a cancelled start was mirrored")
+	}
+	if ds, _ := c.st.DeliveriesTo(upAID); len(ds) != 1 {
+		t.Fatalf("a cancelled start was queued: %+v", ds)
+	}
+}
+
+// a2aFake makes the node of c answer every capability call with answer.
+func a2aFake(t *testing.T, c *Core, answer func(w http.ResponseWriter)) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		answer(w)
+	}))
+	t.Cleanup(srv.Close)
+	for rel, v := range map[string]string{"modules/a2a/a2a_addr.txt": strings.TrimPrefix(srv.URL, "http://"), "modules/a2a/a2a_token.txt": "t"} {
+		p := filepath.Join(c.node.DataDir, rel)
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestRunOnPermanent: a call refused for good, by the node (an error that
+// repeating cannot help) or with a permanent reason, is a refusal with its
+// code, not a queued start; bad_task (a computer downgraded within the
+// hour) makes the computer be asked again.
+func TestRunOnPermanent(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, want string
+		answer     string
+	}{
+		{"node error", "capability_not_public", `{"jsonrpc":"2.0","id":1,"error":{"code":-32001,"message":"capability_not_public"}}`},
+		{"invalid params", "refused", `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"params"}}`},
+		{"refused call", "not_allowed", `{"jsonrpc":"2.0","id":1,"result":{"task":{"id":"t1","status":{"state":"TASK_STATE_FAILED"},"metadata":{"anet.reason":"not_allowed"}}}}`},
+		{"downgraded", "bad_task", `{"jsonrpc":"2.0","id":1,"result":{"task":{"id":"t1","status":{"state":"TASK_STATE_FAILED"},"metadata":{"anet.reason":"bad_task"}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCore(t)
+			c.AddUpstream(upAID, "Server", false)
+			knownInfo(c, "1.3", contract.InboxFeatures...)
+			a2aFake(t, c, func(w http.ResponseWriter) { w.Write([]byte(tc.answer)) })
+			out, err := c.StartOnComputer(ctx, ComputerTaskRequest{Computer: "Server", Text: "Deploy"})
+			if err != nil || out.State != "refused" || out.Reason != tc.want {
+				t.Fatalf("start %+v %v", out, err)
+			}
+			if ds, _ := c.st.DeliveriesTo(upAID); len(ds) != 0 {
+				t.Fatalf("queued %+v", ds)
+			}
+			rt, _, _ := c.st.RemoteTask(upAID, out.ID)
+			if rt.State != "failed" || strings.Contains(rt.Result, tc.want) {
+				t.Fatalf("mirror %+v", rt)
+			}
+			_, kept := c.cachedUpstreamInfo(upAID)
+			if kept == (tc.want == "bad_task") {
+				t.Fatalf("record kept: %v", kept)
+			}
+		})
+	}
+}
+
+// TestRunOnTwoWay: when two of the owner's computers each joined the
+// other's Inbox, the caller is both an upstream and a desktop here; a task
+// started there (task.op "new") is taken from the desktop, and a
+// delegation still from the upstream.
+func TestRunOnTwoWay(t *testing.T) {
+	c := newCore(t)
+	c.AddUpstream(upAID, "Mac", false)
+	addDevice(t, c, upAID, contract.DeviceDesktop, "Mac", "ask", "task", contract.FeatStart)
+	m := newTaskMsg("n-w1", "Fix the link", "", "")
+	m.Task.Title = "Link"
+	ack, err := c.Receive(upAID, m, nil)
+	if err != nil || ack.Task != "accepted" {
+		t.Fatalf("start from the Mac %+v %v", ack, err)
+	}
+	if tk := mustTask(t, c, "n-w1"); tk.Origin != "Mac" || tk.Title != "Link" {
+		t.Fatalf("task %+v", tk)
+	}
+	// The same message again gets the first answer.
+	if ack, _ := c.Receive(upAID, m, nil); ack.Task != "accepted" {
+		t.Fatalf("repeated %+v", ack)
+	}
+	// A project not listed here: refused as for any desktop.
+	if ack, _ := c.Receive(upAID, newTaskMsg("n-w2", "x", "p-none", ""), nil); ack.Task != "refused" || ack.Reason != contract.ReasonUnknownProject {
+		t.Fatalf("unknown project %+v", ack)
+	}
+	// The desktop cancels it.
+	cm := contract.Message{ID: "n-w3", Kind: contract.KindTask, At: now(), ReplyTo: "n-w1", Task: &contract.Task{Op: contract.OpCancel}}
+	if ack, _ := c.Receive(upAID, cm, nil); ack.Task != "cancelled" {
+		t.Fatalf("cancel %+v", ack)
+	}
+	// A collaborator's Inbox is never taken as a desktop.
+	if c.asOwnerDevice(store.Upstream{AID: upAID, Peer: true}, m) {
+		t.Fatal("a peer upstream taken as a desktop")
+	}
+	// Without the desktop record, op "new" from the upstream is refused.
+	c.st.RemoveDevice(upAID)
+	if ack, _ := c.Receive(upAID, newTaskMsg("n-w4", "x", "", ""), nil); ack.Task != "refused" || ack.Reason != contract.ReasonNotOwner {
+		t.Fatalf("upstream only %+v", ack)
 	}
 }

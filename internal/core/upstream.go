@@ -612,22 +612,27 @@ func (c *Core) settleUpstream(d store.Delivery, observed []byte, failed string) 
 	json.Unmarshal(observed, &ack)
 	if d.Kind != contract.KindAnswer {
 		state := "delivered"
+		// The code of a refusal or of a failed delivery, kept with the
+		// message (a task started on that computer reads it again).
+		reason := ack.Reason
+		switch {
+		case failed != "" && !permanent(failed):
+			reason = "unreachable"
+		case failed != "":
+			reason = failureCode(failed)
+		}
+		if reason == "" {
+			reason = "refused"
+		}
 		switch {
 		case failed != "":
 			state = "failed"
-			observed, _ = json.Marshal(map[string]string{"error": failed})
+			observed, _ = json.Marshal(map[string]string{"error": failed, "reason": reason})
 		case ack.Task == "refused" || ack.Reason != "":
 			state = "refused"
 		}
 		c.st.SetRemote(d.Device, d.Ref, state, string(observed))
 		if d.Kind == contract.KindTask && state != "delivered" {
-			reason := ack.Reason
-			switch {
-			case failed != "" && !permanent(failed):
-				reason = "unreachable"
-			case reason == "":
-				reason = "refused"
-			}
 			c.settleStarted(d, reason)
 		}
 		c.bumpPanel()
@@ -709,7 +714,7 @@ func (c *Core) call(ctx context.Context, aid, capability string, args any) (json
 		task, err = c.node.Get(ctx, aid, task.ID)
 	}
 	if err != nil {
-		return nil, fail("unreachable", "%v", err)
+		return nil, &Error{Code: "unreachable", Msg: err.Error(), cause: err}
 	}
 	if task.State != "completed" {
 		reason := task.Reason
@@ -941,4 +946,26 @@ func (c *Core) SubmitUpstreamTask(inbox, thread, text string) (string, error) {
 	}
 	m := contract.Message{ID: contract.NewID("m-"), Kind: contract.KindTask, At: now(), Thread: thread, Text: text}
 	return c.sendUpstream(inbox, m)
+}
+
+// asOwnerDevice reports whether a message from an upstream comes from it
+// as one of this Inbox's own desktops: two of the owner's computers may
+// each have joined the other's Inbox, and then each is both an upstream
+// and a desktop of the other. What only a device sends to its Inbox (a
+// task started there, task.op "new", or a cancel of one, and an answer to
+// a request) is then taken as from that desktop; the rest (status, result,
+// texts, read marks, requests, delegations) stays with the upstream, as
+// before.
+func (c *Core) asOwnerDevice(u store.Upstream, m contract.Message) bool {
+	if u.Peer {
+		return false
+	}
+	switch {
+	case m.Kind == contract.KindAnswer:
+	case m.Kind == contract.KindTask && m.Task != nil && (m.Task.Op == contract.OpNew || m.Task.Op == contract.OpCancel):
+	default:
+		return false
+	}
+	d, owner, err := c.st.Device(u.AID)
+	return err == nil && owner && d.Kind == contract.DeviceDesktop
 }
